@@ -10,7 +10,16 @@ STAGING_PLUGINS="$STAGING_CONTENTS/PlugIns"
 STAGING_APPEX="$STAGING_PLUGINS/EnMaaSWidget.appex"
 STAGING_APPEX_CONTENTS="$STAGING_APPEX/Contents"
 STAGING_APPEX_MACOS="$STAGING_APPEX_CONTENTS/MacOS"
-BUILD_PRODUCTS="$ROOT/.build/out/Products/Release"
+
+# SwiftPM writes --arch build products to .build/out on newer toolchains and
+# .build/apple on older ones; accept either.
+resolve_build_products() {
+  if [ -d "$ROOT/.build/out/Products/Release" ]; then
+    printf '%s' "$ROOT/.build/out/Products/Release"
+  else
+    printf '%s' "$ROOT/.build/apple/Products/Release"
+  fi
+}
 SHA256SUMS="$ROOT/dist/SHA256SUMS"
 APP_ENTITLEMENTS="Resources/EnMaaSMenuBar.entitlements"
 WIDGET_ENTITLEMENTS="Sources/EnMaaSWidget/EnMaaSWidget.entitlements"
@@ -49,6 +58,8 @@ cd "$ROOT"
 # supplied, so this avoids a separate lipo merge step.
 swift build -c release --arch arm64 --arch x86_64 --product EnMaaSMenuBar
 swift build -c release --arch arm64 --arch x86_64 --product EnMaaSWidget
+
+BUILD_PRODUCTS="$(resolve_build_products)"
 
 mkdir -p "$STAGING_MACOS" "$STAGING_APPEX_MACOS" "$ROOT/dist"
 cp "$BUILD_PRODUCTS/EnMaaSMenuBar" "$STAGING_MACOS/EnMaaSMenuBar"

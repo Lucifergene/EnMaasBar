@@ -94,7 +94,7 @@ case "$action" in
     output="${3:?Pass the output directory}"
     mkdir -p "$output"
     (cd "$ROOT" && swift build -c release --arch arm64 --arch x86_64 --product enmaas)
-    universal="$ROOT/.build/out/Products/Release/enmaas"
+    if [ -d "$ROOT/.build/out/Products/Release" ]; then universal="$ROOT/.build/out/Products/Release/enmaas"; else universal="$ROOT/.build/apple/Products/Release/enmaas"; fi
     verify_universal "$universal"
     stage="$(mktemp -d)"
     trap 'rm -rf "$stage"' EXIT
