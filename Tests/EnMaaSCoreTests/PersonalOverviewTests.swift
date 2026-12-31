@@ -145,10 +145,24 @@ struct PersonalOverviewTests {
         #expect(overview.enmaasMTD.source.completeThrough == "2026-12-30")
         #expect(await engine.snapshot == nil)
         #expect(await client.identityCalls == 1)
-        #expect(await client.snapshotCalls == [.last7Days, .thisMonth])
+        expectUnordered(await client.snapshotCalls, [.last7Days, .thisMonth])
     }
 
-    @Test func testIdenticalMTDAndSelectedWindowsDeduplicate() async throws {
+    
+/// Concurrent MTD and selected-range fetches may be recorded in either order
+/// across platforms; compare unordered except where a fetch is sequential.
+func expectUnordered(
+    _ calls: [UsageSelection],
+    _ expected: [UsageSelection],
+    sourceLocation: SourceLocation = #_sourceLocation
+) {
+    #expect(calls.count == expected.count, sourceLocation: sourceLocation)
+    for item in expected where !calls.contains(item) {
+        Issue.record("missing \(item)", sourceLocation: sourceLocation)
+    }
+}
+
+@Test func testIdenticalMTDAndSelectedWindowsDeduplicate() async throws {
         let client = OverviewReportingDouble()
         let engine = UsageEngine(
             credentialStore: OverviewCredentialStore(),
@@ -174,7 +188,9 @@ struct PersonalOverviewTests {
         await engine.setSelection(.today)
 
         #expect(await client.identityCalls == 2)
-        #expect(await client.snapshotCalls == [.last7Days, .thisMonth, .today])
+        let rangeChangeCalls = await client.snapshotCalls
+        expectUnordered(Array(rangeChangeCalls.dropLast()), [.last7Days, .thisMonth])
+        #expect(rangeChangeCalls.last == .today)
         #expect(await engine.presentation.overview == mtdOverview)
         let todayWindow = try UsageSelection.today.window(now: overviewNow)
         #expect(await engine.snapshot?.window == todayWindow)
