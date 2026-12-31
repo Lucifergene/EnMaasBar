@@ -55,7 +55,8 @@ private func makeDailyPoint(
 private func makeSnapshot(
     state: WidgetSnapshot.State = .ready,
     isEmpty: Bool = false,
-    spend: String = "128.40"
+    spend: String = "128.40",
+    dailySeries: [WidgetSnapshot.DailyPoint]? = nil
 ) -> WidgetSnapshot {
     WidgetSnapshot(
         period: WidgetSnapshot.Period(
@@ -75,7 +76,7 @@ private func makeSnapshot(
             makeModelShare(name: "Model delta", spend: "8.00", requests: 700, tokens: 100_000_000),
             makeModelShare(name: "Model epsilon", spend: "4.84", requests: 300, tokens: 50_000_000),
         ],
-        dailySeries: isEmpty ? [] : [
+        dailySeries: isEmpty ? [] : dailySeries ?? [
             makeDailyPoint(day: utcDate(2026, 12, 25), spend: "6.00", isPartial: false),
             makeDailyPoint(day: utcDate(2026, 12, 26), spend: "7.00", isPartial: false),
             makeDailyPoint(day: utcDate(2026, 12, 27), spend: "8.00", isPartial: false),
@@ -131,6 +132,7 @@ struct WidgetDisplayModelTests {
 
         #expect(model.state == .stale)
         #expect(model.stateLabel == "Stale data")
+        #expect(model.isPartial)
     }
 
     @Test func testDisplayModelLoadsEmptySnapshotAsNoData() throws {
@@ -182,7 +184,8 @@ struct WidgetDisplayModelTests {
     @Test func testFormattedOverviewAndAccessibilitySummary() {
         let model = WidgetDisplayModel(
             snapshot: makeSnapshot(),
-            kind: .myOverview
+            kind: .myOverview,
+            timeZone: TimeZone(secondsFromGMT: 5 * 3600 + 30 * 60)!
         )
 
         #expect(model.spendText == "$128")
@@ -190,13 +193,13 @@ struct WidgetDisplayModelTests {
         #expect(model.tokenText == "1.2B")
         #expect(model.periodText == "Dec 1–31")
         #expect(model.dataThroughText == "Dec 30")
-        #expect(model.lastUpdatedText == "10:08")
+        #expect(model.lastUpdatedText == "Dec 31, 15:38")
         #expect(model.stateLabel == "Ready")
-        #expect(model.accessibilitySummary.contains("Spend $128"))
+        #expect(model.accessibilitySummary.contains("Estimated spend $128"))
         #expect(model.accessibilitySummary.contains("Requests 8.4K"))
         #expect(model.accessibilitySummary.contains("Tokens 1.2B"))
         #expect(model.accessibilitySummary.contains("Data through Dec 30"))
-        #expect(model.accessibilitySummary.contains("Last update 10:08"))
+        #expect(model.accessibilitySummary.contains("Last update Dec 31, 15:38"))
     }
 
     @Test func testPartialDayIsDistinctFromCompleteAndMissingDays() {
@@ -207,6 +210,7 @@ struct WidgetDisplayModelTests {
         let trend = model.dailyTrend
 
         #expect(trend.points.count == 7)
+        #expect(trend.periodText == "Dec 25–31")
         #expect(trend.partialDayCount == 1)
         #expect(trend.points.last?.isPartial == true)
         #expect(trend.totalText == "$49")
@@ -214,6 +218,33 @@ struct WidgetDisplayModelTests {
         #expect(trend.peakValueText == "$9")
         #expect(trend.hasPartialDays == true)
         #expect(model.accessibilitySummary.contains("1 partial day"))
+    }
+
+    @Test func testRecentChartPreservesMissingDaysAndMarksAPartialPeak() {
+        let snapshot = makeSnapshot(dailySeries: [
+            makeDailyPoint(day: utcDate(2026, 12, 24), spend: "98", isPartial: false),
+            makeDailyPoint(day: utcDate(2026, 12, 25), spend: "0", isPartial: false),
+            makeDailyPoint(day: utcDate(2026, 12, 31), spend: "1.5", isPartial: true),
+        ])
+        let model = WidgetDisplayModel(snapshot: snapshot, kind: .dailyTrend)
+        let trend = model.dailyTrend
+
+        #expect(trend.days.count == 7)
+        #expect(trend.days.first?.point?.spendUSD == .zero)
+        #expect(trend.days[1].point == nil)
+        #expect(trend.total == Decimal(string: "1.5")!)
+        #expect(trend.peakIsPartial)
+        #expect(model.accessibilitySummary.contains("Peak so far Dec 31"))
+    }
+
+    @Test func testLargeAmountsStayReadableInACompactTile() {
+        let model = WidgetDisplayModel(
+            snapshot: makeSnapshot(spend: "198592024"),
+            kind: .myOverview
+        )
+
+        #expect(model.spendText == "$198.6M")
+        #expect(model.accessibilitySummary.contains("Estimated spend $198592024"))
     }
 
     @Test func testDeepLinkURLs() {
@@ -255,5 +286,9 @@ struct WidgetDisplayModelTests {
         ])
         #expect(model.slices.last?.detail == "2 models")
         #expect(model.metricTitle == "Share of estimated spend")
+        #expect(model.modelSpendText == "$128")
+        #expect(model.accessibilitySummary.contains("Other, 10%, 2 models"))
+        #expect(WidgetDisplayModel.shareText(Decimal(1) / 1000) == "<1%")
+        #expect(WidgetDisplayModel.shareText(Decimal(999) / 1000) == ">99%")
     }
 }

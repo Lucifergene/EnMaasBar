@@ -21,14 +21,26 @@ public enum WidgetDisplayState: Equatable, Sendable {
     case ready
 }
 
+public struct DailyTrendDay: Equatable, Identifiable, Sendable {
+    public let day: Date
+    public let label: String
+    public let point: WidgetSnapshot.DailyPoint?
+
+    public var id: Date { day }
+}
+
 public struct DailyTrendSummary: Equatable, Sendable {
-    public let points: [WidgetSnapshot.DailyPoint]
+    public let days: [DailyTrendDay]
+    public let periodText: String
     public let total: Decimal
     public let totalText: String
     public let peakDayText: String
     public let peakValue: Decimal
     public let peakValueText: String
-    public let partialDayCount: Int
+    public let peakIsPartial: Bool
+
+    public var points: [WidgetSnapshot.DailyPoint] { days.compactMap(\.point) }
+    public var partialDayCount: Int { points.filter(\.isPartial).count }
 
     public var hasPartialDays: Bool {
         partialDayCount > 0
@@ -39,6 +51,7 @@ public struct WidgetDisplayModel: Equatable, Sendable {
     public let kind: WidgetKind
     public let state: WidgetDisplayState
     public let isPartial: Bool
+    public let hasUsage: Bool
     public let periodText: String
     public let dataThroughText: String
     public let lastUpdatedText: String
@@ -47,18 +60,20 @@ public struct WidgetDisplayModel: Equatable, Sendable {
     public let tokenText: String
     public let dailyTrend: DailyTrendSummary
     public let slices: [WidgetSlice]
+    public let modelSpendText: String
     public let metricTitle: String
     public let stateLabel: String
     public let accessibilitySummary: String
     public let deepLinkURL: URL
 
-    public init(snapshot: WidgetSnapshot?, kind: WidgetKind) {
+    public init(snapshot: WidgetSnapshot?, kind: WidgetKind, timeZone: TimeZone = .current) {
         self.kind = kind
         self.deepLinkURL = kind.deepLinkURL
 
         guard let snapshot else {
             state = .setup
             isPartial = false
+            hasUsage = false
             periodText = "Not available"
             dataThroughText = "Not available"
             lastUpdatedText = "Not available"
@@ -66,15 +81,17 @@ public struct WidgetDisplayModel: Equatable, Sendable {
             requestText = "Not available"
             tokenText = "Not available"
             dailyTrend = DailyTrendSummary(
-                points: [],
+                days: [],
+                periodText: "",
                 total: .zero,
                 totalText: "Not available",
                 peakDayText: "Not available",
                 peakValue: .zero,
                 peakValueText: "Not available",
-                partialDayCount: 0
+                peakIsPartial: false
             )
             slices = []
+            modelSpendText = "Not available"
             metricTitle = ""
             stateLabel = "Set up EnMaaS"
             accessibilitySummary = "Set up EnMaaS to see personal usage."
@@ -89,28 +106,18 @@ public struct WidgetDisplayModel: Equatable, Sendable {
             state = .ready
         }
 
-        periodText = Self.formatPeriod(snapshot.period)
+        hasUsage = !snapshot.isEmpty
+        periodText = Self.formatPeriod(start: snapshot.period.start, end: snapshot.period.end)
         dataThroughText = Self.formatDataThrough(snapshot.dataThrough)
-        lastUpdatedText = Self.formatTime(snapshot.refreshedAt)
+        lastUpdatedText = Self.formatUpdate(snapshot.refreshedAt, timeZone: timeZone)
         spendText = Self.formatSpend(snapshot.metrics.spendUSD)
         requestText = Self.formatCount(snapshot.metrics.requests)
         tokenText = Self.formatCount(snapshot.metrics.totalTokens)
 
-        let recentPoints = Array(snapshot.dailySeries.suffix(7))
-        let total = recentPoints.map(\.spendUSD).reduce(Decimal.zero, +)
-        let peakPoint = recentPoints.max { $0.spendUSD < $1.spendUSD }
-        let partialDayCount = recentPoints.filter(\.isPartial).count
-        dailyTrend = DailyTrendSummary(
-            points: recentPoints,
-            total: total,
-            totalText: recentPoints.isEmpty ? "Not available" : Self.formatSpend(total),
-            peakDayText: peakPoint.map { Self.formatDay($0.day) } ?? "Not available",
-            peakValue: peakPoint?.spendUSD ?? .zero,
-            peakValueText: peakPoint.map { Self.formatSpend($0.spendUSD) } ?? "Not available",
-            partialDayCount: partialDayCount
-        )
+        dailyTrend = Self.makeDailyTrend(snapshot)
 
         isPartial = snapshot.state == .partial
+            || (snapshot.state == .stale && snapshot.dailySeries.contains(where: \.isPartial))
 
         let usesModelMix = kind == .modelMix || kind == .personalDashboard
         if usesModelMix {
@@ -118,24 +125,48 @@ public struct WidgetDisplayModel: Equatable, Sendable {
                 WidgetSliceSource(name: share.name, value: share.spendUSD)
             }
             slices = makeWidgetSlices(from: sources, otherLabel: "Other")
+            modelSpendText = Self.formatSpend(slices.map(\.value).reduce(.zero, +))
             metricTitle = "Share of estimated spend"
         } else {
             slices = []
+            modelSpendText = "Not available"
             metricTitle = ""
         }
 
         stateLabel = Self.stateLabel(for: state, isPartial: isPartial)
-        accessibilitySummary = Self.accessibilitySummary(
-            state: state,
-            stateLabel: stateLabel,
-            spendText: spendText,
-            requestText: requestText,
-            tokenText: tokenText,
-            periodText: periodText,
-            dataThroughText: dataThroughText,
-            lastUpdatedText: lastUpdatedText,
-            partialDayCount: partialDayCount
-        )
+        var summary = "\(stateLabel)."
+        if state == .stale, isPartial {
+            summary += " Partial data."
+        }
+        if state == .noData || !hasUsage {
+            summary += " EnMaaS will update when usage is available. Last update \(lastUpdatedText)."
+        } else {
+            if kind != .dailyTrend {
+                summary += " Estimated spend $\(formatUSDDisplayValue(snapshot.metrics.spendUSD)). Period \(periodText)."
+            }
+            if kind == .myOverview || kind == .personalDashboard {
+                summary += " Requests \(requestText). Tokens \(tokenText)."
+            }
+            if usesModelMix {
+                summary += slices.isEmpty ? " No model spend." : " Model spend \(modelSpendText). Model shares."
+                for slice in slices {
+                    summary += " \(slice.label), \(Self.shareText(slice.share))"
+                    summary += slice.detail.map { ", \($0)." } ?? "."
+                }
+            }
+            if kind != .modelMix, !dailyTrend.points.isEmpty {
+                summary += " Daily estimated spend \(dailyTrend.totalText), \(dailyTrend.periodText)."
+                let peakLabel = dailyTrend.peakIsPartial ? "Peak so far" : "Peak day"
+                summary += " \(peakLabel) \(dailyTrend.peakDayText), \(dailyTrend.peakValueText)."
+                if dailyTrend.hasPartialDays {
+                    let partial = dailyTrend.days.filter { $0.point?.isPartial == true }
+                    let partialLabel = partial.count == 1 ? "partial day" : "partial days"
+                    summary += " \(partial.count) \(partialLabel): \(partial.map(\.label).joined(separator: ", "))."
+                }
+            }
+            summary += " Data through \(dataThroughText). Last update \(lastUpdatedText)."
+        }
+        accessibilitySummary = summary
     }
 
     private static func stateLabel(
@@ -154,57 +185,79 @@ public struct WidgetDisplayModel: Equatable, Sendable {
         }
     }
 
-    private static func accessibilitySummary(
-        state: WidgetDisplayState,
-        stateLabel: String,
-        spendText: String,
-        requestText: String,
-        tokenText: String,
-        periodText: String,
-        dataThroughText: String,
-        lastUpdatedText: String,
-        partialDayCount: Int
-    ) -> String {
-        switch state {
-        case .setup:
-            return "Set up EnMaaS to see personal usage."
-        case .noData:
-            return "No data yet. EnMaaS will update when usage is available."
-        case .stale, .ready:
-            var summary = "\(stateLabel). Spend \(spendText). Requests \(requestText). Tokens \(tokenText)."
-            summary += " Period \(periodText). Data through \(dataThroughText). Last update \(lastUpdatedText)."
-            if partialDayCount > 0 {
-                summary += " \(partialDayCount) partial day."
-                if partialDayCount > 1 {
-                    summary += " Partial days are not complete."
-                }
+    private static func makeDailyTrend(_ snapshot: WidgetSnapshot) -> DailyTrendSummary {
+        let calendar = utcCalendar
+        let end = calendar.startOfDay(for: snapshot.period.end)
+        let start = max(
+            calendar.startOfDay(for: snapshot.period.start),
+            calendar.date(byAdding: .day, value: -6, to: end) ?? end
+        )
+        let byDay = Dictionary(
+            snapshot.dailySeries.map { (calendar.startOfDay(for: $0.day), $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        let days = (0..<7).compactMap { offset -> DailyTrendDay? in
+            guard let day = calendar.date(byAdding: .day, value: offset, to: start), day <= end else {
+                return nil
             }
-            return summary
+            return DailyTrendDay(day: day, label: formatDay(day), point: byDay[day])
         }
+        let points = days.compactMap(\.point)
+        let total = points.map(\.spendUSD).reduce(.zero, +)
+        let peak = points.max { $0.spendUSD < $1.spendUSD }
+        return DailyTrendSummary(
+            days: days,
+            periodText: formatPeriod(start: start, end: end),
+            total: total,
+            totalText: points.isEmpty ? "Not available" : formatSpend(total),
+            peakDayText: peak.map { formatDay($0.day) } ?? "Not available",
+            peakValue: peak?.spendUSD ?? .zero,
+            peakValueText: peak.map { formatSpend($0.spendUSD) } ?? "Not available",
+            peakIsPartial: peak?.isPartial == true
+        )
+    }
+
+    public static func shareText(_ share: Decimal) -> String {
+        if share > .zero, share < Decimal(1) / 100 {
+            return "<1%"
+        }
+        if share < 1, share > Decimal(99) / 100 {
+            return ">99%"
+        }
+        let percent = NSDecimalNumber(decimal: share * 100).doubleValue
+        return String(format: "%.0f%%", percent)
     }
 
     private static func formatSpend(_ value: Decimal) -> String {
-        "$" + formatUSDDisplayValue(value)
+        let amount = NSDecimalNumber(decimal: value).doubleValue
+        return "$" + (abs(amount) >= 100_000 ? compactNumber(amount) : formatUSDDisplayValue(value))
     }
 
     private static func formatCount(_ value: Int64) -> String {
-        if value >= 1_000_000_000 {
-            return String(format: "%.1fB", Double(value) / 1_000_000_000)
-        }
-        if value >= 1_000_000 {
-            return String(format: "%.1fM", Double(value) / 1_000_000)
-        }
-        if value >= 1_000 {
-            return String(format: "%.1fK", Double(value) / 1_000)
-        }
-        return String(value)
+        value.magnitude >= 1_000 ? compactNumber(Double(value)) : String(value)
     }
 
-    private static func formatPeriod(_ period: WidgetSnapshot.Period) -> String {
+    private static func compactNumber(_ value: Double) -> String {
+        let units: [(Double, String)] = [
+            (1e18, "E"), (1e15, "P"), (1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "K"),
+        ]
+        if abs(value) >= 1e21 {
+            return String(format: "%.1e", value)
+        }
+        let (scale, suffix) = units.first { abs(value) >= $0.0 } ?? (1, "")
+        return String(format: "%.1f", value / scale) + suffix
+    }
+
+    private static var utcCalendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC")!
-        let startComponents = calendar.dateComponents([.year, .month], from: period.start)
-        let endComponents = calendar.dateComponents([.year, .month], from: period.end)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        return calendar
+    }
+
+    private static func formatPeriod(start: Date, end: Date) -> String {
+        let calendar = utcCalendar
+        let startComponents = calendar.dateComponents([.year, .month], from: start)
+        let endComponents = calendar.dateComponents([.year, .month], from: end)
 
         let monthFormatter = DateFormatter()
         monthFormatter.locale = Locale(identifier: "en_US_POSIX")
@@ -216,10 +269,10 @@ public struct WidgetDisplayModel: Equatable, Sendable {
         dayFormatter.timeZone = TimeZone(identifier: "UTC")
         dayFormatter.dateFormat = "d"
 
-        let startMonth = monthFormatter.string(from: period.start)
-        let startDay = dayFormatter.string(from: period.start)
-        let endMonth = monthFormatter.string(from: period.end)
-        let endDay = dayFormatter.string(from: period.end)
+        let startMonth = monthFormatter.string(from: start)
+        let startDay = dayFormatter.string(from: start)
+        let endMonth = monthFormatter.string(from: end)
+        let endDay = dayFormatter.string(from: end)
 
         if startComponents.year == endComponents.year,
            startComponents.month == endComponents.month {
@@ -256,11 +309,11 @@ public struct WidgetDisplayModel: Equatable, Sendable {
         return formatter.string(from: date)
     }
 
-    private static func formatTime(_ date: Date) -> String {
+    private static func formatUpdate(_ date: Date, timeZone: TimeZone) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        formatter.dateFormat = "HH:mm"
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "MMM d, HH:mm"
         return formatter.string(from: date)
     }
 }

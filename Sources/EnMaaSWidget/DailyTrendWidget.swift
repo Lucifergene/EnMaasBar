@@ -13,77 +13,40 @@ struct DailyTrendWidget: Widget {
     }
 }
 
-private struct DailyTrendWidgetView: View {
+struct DailyTrendWidgetView: View {
     let entry: SnapshotEntry
 
     var body: some View {
         let model = WidgetDisplayModel(snapshot: entry.snapshot, kind: .dailyTrend)
+        let trend = model.dailyTrend
 
-        return Group {
-            switch model.state {
-            case .setup:
-                WidgetStateMessageView(
-                    stateLabel: model.stateLabel,
-                    message: "Open EnMaaS to sign in and see daily usage."
+        UsageWidgetCard(model: model, title: "Daily spend") {
+            VStack(alignment: .leading, spacing: 7) {
+                WidgetHeaderView(
+                    title: "Daily estimated spend", compactTitle: "Daily spend", periodText: trend.periodText
                 )
-            case .noData:
-                WidgetStateMessageView(
-                    stateLabel: model.stateLabel,
-                    message: "Daily usage will appear after the next refresh."
-                )
-            case .stale, .ready:
-                content(model)
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .widgetURL(model.deepLinkURL)
-        .accessibilityLabel(model.accessibilitySummary)
-    }
-
-    @ViewBuilder
-    private func content(_ model: WidgetDisplayModel) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            WidgetHeaderView(title: "Daily estimated spend", periodText: model.periodText)
-
-            if model.state == .stale {
-                Text(model.stateLabel)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.orange)
-            }
-
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(model.dailyTrend.totalText)
-                        .font(.title3.weight(.bold).monospacedDigit())
-                        .foregroundStyle(Color(red: 1.0, green: 0.70, blue: 0.18))
-                    Text("Total")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text("Peak day")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text("\(model.dailyTrend.peakDayText) · \(model.dailyTrend.peakValueText)")
-                        .font(.caption.weight(.semibold))
+                if trend.points.isEmpty {
+                    WidgetDailyTrendChart(trend: trend)
+                } else {
+                    GeometryReader { geometry in
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                WidgetMetricView(value: trend.totalText, title: "Period total", color: WidgetColor.spend)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    WidgetCaption(text: trend.peakIsPartial ? "Peak so far" : "Peak day")
+                                    Text("\(trend.peakDayText) · \(trend.peakValueText)")
+                                        .font(.caption.weight(.semibold).monospacedDigit())
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
+                                }
+                            }
+                            .frame(width: geometry.size.width * 0.35, alignment: .leading)
+                            WidgetDailyTrendChart(trend: trend)
+                        }
+                        .frame(maxHeight: .infinity)
+                    }
                 }
-
-                WidgetDailyTrendChart(trend: model.dailyTrend)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 88)
-            }
-
-            HStack {
-                Text("Data through \(model.dataThroughText)")
-                Spacer()
-                Text("Last update \(model.lastUpdatedText)")
-            }
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-
-            if model.dailyTrend.hasPartialDays {
-                Text("Partial day is marked in orange and is not a complete day.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                WidgetFreshnessView(model: model)
             }
         }
     }
