@@ -1,6 +1,6 @@
 import EnMaaSCore
 import Foundation
-import UserNotifications
+@preconcurrency import UserNotifications
 
 @MainActor
 protocol NotificationScheduling {
