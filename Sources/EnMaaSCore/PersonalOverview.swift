@@ -46,10 +46,15 @@ public struct PersonalOverview: Equatable, Sendable {
             combinedIsPartial = true
             return
         }
+        guard enmaasMTD.report.canDisplayEstimatedUSD else {
+            combinedSpendUSD = nil
+            combinedIsPartial = true
+            return
+        }
 
         let period = PlatformPeriod(start: enmaasMTD.window.start, end: enmaasMTD.window.end)
-        var total = enmaasMTD.report.canDisplayEstimatedUSD ? enmaasMTD.metrics.estimatedSpendUSD : nil
-        var partial = total == nil || enmaasMTD.source.status == .partial
+        var total = enmaasMTD.metrics.estimatedSpendUSD
+        var partial = enmaasMTD.source.status == .partial
 
         for platform in platforms {
             switch platform.state {
@@ -68,7 +73,7 @@ public struct PersonalOverview: Equatable, Sendable {
                 continue
             }
             var sum = Decimal()
-            var previous = total ?? 0
+            var previous = total
             guard NSDecimalAdd(&sum, &previous, &spend, .plain) == .noError else {
                 combinedSpendUSD = nil
                 combinedIsPartial = true

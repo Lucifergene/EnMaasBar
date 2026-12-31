@@ -85,7 +85,7 @@ SummaryWindow::SummaryWindow(QWidget *parent)
           new QLabel(QStringLiteral("Estimates and provider-reported charges; not billed cost."), this))
     , table_(new QTableWidget(this))
 {
-    setWindowTitle(tr("EnMaaS Usage"));
+    setWindowTitle(tr("EnMaaS Companion"));
     resize(920, 480);
 
     auto *root = new QWidget(this);

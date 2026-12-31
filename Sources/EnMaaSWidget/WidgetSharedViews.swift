@@ -36,6 +36,7 @@ struct UsageWidgetCard<Content: View>: View {
         .widgetURL(model.deepLinkURL)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(model.accessibilitySummary)
+        .privacySensitive(model.hasUsage)
     }
 }
 
@@ -161,7 +162,7 @@ private struct WidgetStateMessageView: View {
                 Text(model.state == .stale ? "No recent data" : model.stateLabel)
                     .font(.callout.weight(.semibold))
                     .lineLimit(1)
-                Text(isSetup ? "Open EnMaaS to connect your account." : "Waiting for a refresh.")
+                Text(isSetup ? "Open EnMaasBar to connect your account." : "Waiting for a refresh.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)

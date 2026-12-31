@@ -72,6 +72,46 @@ struct CLITests {
         #expect(execution.stdout == expectedJSON + "\n")
     }
 
+    @Test func unexpectedCostMetadataKeepsCountsAndSuppressesSpend() async throws {
+        let text = await CLI.run(
+            arguments: ["status", "--platform", "enmaas"],
+            credentialStore: MemoryCredentialStore(value: "synthetic-secret-key"),
+            reportingClient: FakeAIRClient { _, selection, receivedNow in
+                try unexpectedCostSnapshot(selection: selection, now: receivedNow)
+            },
+            now: { [now] in now }
+        )
+        let json = await CLI.run(
+            arguments: ["status", "--json", "--platform", "enmaas"],
+            credentialStore: MemoryCredentialStore(value: "synthetic-secret-key"),
+            reportingClient: FakeAIRClient { _, selection, receivedNow in
+                try unexpectedCostSnapshot(selection: selection, now: receivedNow)
+            },
+            now: { [now] in now }
+        )
+
+        #expect(text.stdout.contains("Estimated spend: unavailable"))
+        #expect(text.stdout.contains("Requests: 1"))
+        #expect(text.stdout.contains("Total tokens: 4"))
+        #expect(json.stdout.contains("\"spendUSD\":null"))
+        #expect(json.stdout.contains("\"requests\":1"))
+        #expect(json.stdout.contains("\"totalTokens\":4"))
+    }
+
+    @Test func secondaryPlatformWithoutAuthoritativeCoverageReportsNoDataThrough() async throws {
+        let execution = await CLI.run(
+            arguments: ["status", "--json", "--platform", "chatgpt-enterprise"],
+            credentialStore: MemoryCredentialStore(value: "synthetic-secret-key"),
+            reportingClient: AIRClient(
+                transport: try makePlatformTransport(),
+                origin: URL(string: "https://synthetic-air.example.internal")!
+            ),
+            now: { [now] in now }
+        )
+
+        #expect(execution.stdout.contains("\"dataThrough\":null"))
+    }
+
     @Test func testExitCodes() async throws {
         let ready = await CLI.run(
             arguments: ["status"],
@@ -155,22 +195,36 @@ struct CLITests {
     @Test func testAtomicCredentialReplacement() async throws {
         let url = try temporaryCredentialURL()
         try Data("old-synthetic-key".utf8).write(to: url)
-        let originalInode = try fileInode(url)
         let store = FileCredentialStore(fileURL: url)
+        let origin = try #require(URL(string: "https://approved.example.test"))
+        try store.save("old-synthetic-key", for: origin)
+        let boundFile = url.appendingPathExtension("bound")
+        let originalInode = try fileInode(boundFile)
 
         let execution = await CLI.run(
-            arguments: ["login"],
+            arguments: ["login", "--confirm-origin", origin.absoluteString],
+            environment: ["ENMAAS_AIR_ORIGIN": origin.absoluteString],
             standardInput: Data("replacement-synthetic-key\n".utf8),
-            credentialStore: store
+            credentialStore: store,
+            transport: LoginTransport()
         )
 
         #expect(execution.exitCode == 0)
         #expect(execution.stdout == "Credential saved.\n")
         #expect(execution.stderr.isEmpty)
-        #expect(try String(contentsOf: url, encoding: .utf8) == "replacement-synthetic-key")
-        #expect(try filePermissions(url) == 0o600)
-        #expect(try fileInode(url) != originalInode)
-        #expect(try temporaryNeighbors(url).isEmpty)
+        if case .bound(let key) = try store.credentialState(for: origin) {
+            #expect(key == "replacement-synthetic-key")
+        } else {
+            Issue.record("Expected bound replacement")
+        }
+        #expect(throws: CredentialStoreError.invalidValue) {
+            try FileCredentialStore(fileURL: boundFile).load()
+        }
+        #expect(try filePermissions(boundFile) == 0o600)
+        #expect(try fileInode(boundFile) != originalInode)
+        #expect(try FileManager.default.contentsOfDirectory(
+            atPath: url.deletingLastPathComponent().path
+        ) == [boundFile.lastPathComponent])
         #expect(!execution.stdout.contains("replacement-synthetic-key"))
     }
 
@@ -197,26 +251,23 @@ struct CLITests {
             ofItemAtPath: configURL.path
         )
 
-        let client = try CLI.makeAIRClient(
+        let connection = CLI.makeConnection(
+            store: FileCredentialStore(fileURL: home.appending(path: "key")),
             environment: ["ENMAAS_AIR_ORIGIN": "https://cli.example.internal"],
             homeDirectory: home
         )
-        let request = try client.request(
-            path: "/api/v1/me",
-            query: [:],
-            key: "synthetic-secret-key"
-        )
-
-        #expect(request.url?.absoluteString == "https://cli.example.internal/api/v1/me")
+        let candidate = try connection.configuration()
+        #expect(candidate.origin.absoluteString == "https://cli.example.internal")
+        #expect(candidate.source == .environment)
     }
 
     @Test func testPlatformFlagAcceptsAllUsagePlatformCases() async throws {
         let expected: [(platform: UsagePlatform, period: String, dataThrough: String, state: String, costBasis: String)] = [
-            (.cursor, "2026-12-28 to 2026-12-31", "2026-12-31", "ready", "reported_cost"),
-            (.openai, "2026-12-28 to 2026-12-30", "2026-12-30", "ready", "reported_usage_charges"),
-            (.chatGPTEnterprise, "2026-12-01 to 2026-12-31", "2026-12-31", "empty", "reported_usage_charges"),
-            (.openaiCyber, "2026-12-01 to 2026-12-31", "2026-12-31", "partial", "reported_usage_charges"),
-            (.anthropic, "unavailable", "2026-12-30", "partial", "reported_cost"),
+            (.cursor, "2026-12-28 to 2026-12-31", "unavailable", "ready", "reported_cost"),
+            (.openai, "2026-12-28 to 2026-12-30", "unavailable", "ready", "reported_usage_charges"),
+            (.chatGPTEnterprise, "2026-12-01 to 2026-12-31", "unavailable", "empty", "reported_usage_charges"),
+            (.openaiCyber, "2026-12-01 to 2026-12-31", "unavailable", "partial", "reported_usage_charges"),
+            (.anthropic, "unavailable", "unavailable", "partial", "reported_cost"),
         ]
         let transport = try makePlatformTransport()
         let client = AIRClient(transport: transport, origin: URL(string: "https://synthetic-air.example.internal")!)
@@ -252,7 +303,7 @@ struct CLITests {
         #expect(execution.exitCode == 0)
         #expect(execution.stderr.isEmpty)
         let expectedJSON = """
-        {"costBasis":"reported_usage_charges","dataThrough":"2026-12-30","period":{"end":"2026-12-30","start":"2026-12-28"},"platform":"openai","refreshedAt":"2026-12-31T12:00:00Z","requests":12,"spendUSD":null,"state":"ready","totalTokens":150,"version":1}
+        {"costBasis":"reported_usage_charges","dataThrough":null,"period":{"end":"2026-12-30","start":"2026-12-28"},"platform":"openai","refreshedAt":"2026-12-31T12:00:00Z","requests":12,"spendUSD":null,"state":"ready","totalTokens":150,"version":1}
         """
         #expect(execution.stdout == expectedJSON + "\n")
     }
@@ -374,6 +425,27 @@ private func syntheticSnapshot(
     )
 }
 
+private func unexpectedCostSnapshot(
+    selection: UsageSelection,
+    now: Date
+) throws -> UsageSnapshot {
+    let window = try selection.window(now: now)
+    let report = try JSONDecoder().decode(PersonalUsageResponse.self, from: Data(
+        #"{"data":{"requests":1,"input_tokens":2,"output_tokens":3,"total_tokens":4,"cache_read_tokens":5,"cache_write_tokens":6,"reasoning_tokens":7,"estimated_spend_usd":"8.90","reporting_mode":"billed","cost_basis":"charge","included_in_overall_totals":true,"coverage_start":"2026-01-01T00:00:00Z","complete_through":"2026-12-30","last_successful_sync":"2026-12-31T00:00:00Z","status":"ready"}}"#.utf8
+    ))
+    return UsageSnapshot(
+        identity: AIRIdentity(username: "synthetic-user", appliedRole: "ic"),
+        window: window,
+        report: report,
+        metrics: report.metrics,
+        modelRows: [],
+        providerRows: [],
+        dailyRows: [],
+        source: report.source,
+        refreshedAt: now
+    )
+}
+
 private func utcDate(
     _ year: Int,
     _ month: Int,
@@ -421,8 +493,67 @@ private func filePermissions(_ url: URL) throws -> Int {
     return attributes[.posixPermissions] as! Int
 }
 
-private func temporaryNeighbors(_ url: URL) throws -> [String] {
-    let parent = url.deletingLastPathComponent()
-    return try FileManager.default.contentsOfDirectory(atPath: parent.path)
-        .filter { $0.contains(".credential.tmp-") }
+extension CLITests {
+    @Test func unconfirmedLoginPreservesLegacyKey() async throws {
+        let file = try temporaryCredentialURL()
+        let store = FileCredentialStore(fileURL: file)
+        try store.save("synthetic-legacy")
+        let execution = await CLI.run(
+            arguments: ["login"],
+            environment: ["ENMAAS_AIR_ORIGIN": "https://approved.example.test"],
+            standardInput: Data("synthetic-candidate\n".utf8),
+            credentialStore: store
+        )
+        #expect(execution.exitCode != 0)
+        #expect(try store.load() == "synthetic-legacy")
+    }
+
+    @Test func successfulMigrationRetiresLegacyKey() async throws {
+        let file = try temporaryCredentialURL()
+        let store = FileCredentialStore(fileURL: file)
+        try store.save("synthetic-legacy")
+        let execution = await CLI.run(
+            arguments: ["login", "--confirm-origin", "https://approved.example.test", "--migrate-legacy"],
+            environment: ["ENMAAS_AIR_ORIGIN": "https://approved.example.test"],
+            credentialStore: store,
+            transport: LoginTransport()
+        )
+        #expect(execution.exitCode == 0)
+        #expect(try store.load() == nil)
+        let approved = try #require(URL(string: "https://approved.example.test"))
+        let other = try #require(URL(string: "https://other.example.test"))
+        let connection = CLI.makeConnection(store: store, environment: ["ENMAAS_AIR_ORIGIN": approved.absoluteString])
+        #expect(try connection.credential(for: approved) == "synthetic-legacy")
+        #expect(try connection.credential(for: other) == nil)
+        let changed = CLI.makeConnection(store: store, environment: ["ENMAAS_AIR_ORIGIN": other.absoluteString])
+        #expect(throws: AIRConnectionError.mismatchedOrigin) { try changed.credential(for: other) }
+    }
+
+    @Test func failedIdentityVerificationPreservesLegacyKey() async throws {
+        let file = try temporaryCredentialURL()
+        let store = FileCredentialStore(fileURL: file)
+        try store.save("synthetic-legacy")
+        let execution = await CLI.run(
+            arguments: ["login", "--confirm-origin", "https://approved.example.test", "--migrate-legacy"],
+            environment: ["ENMAAS_AIR_ORIGIN": "https://approved.example.test"],
+            credentialStore: store,
+            transport: LoginTransport(status: 401)
+        )
+        #expect(execution.stderr.contains("Sign-in required"))
+        #expect(try store.load() == "synthetic-legacy")
+    }
+}
+
+private struct LoginTransport: HTTPTransport {
+    var status = 200
+
+    func send(_ request: URLRequest) async throws -> HTTPResponse {
+        #expect(request.url?.absoluteString == "https://approved.example.test/api/v1/me")
+        #expect(request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Bearer synthetic-") == true ||
+                request.value(forHTTPHeaderField: "Authorization") == "Bearer replacement-synthetic-key")
+        return HTTPResponse(
+            statusCode: status, headers: ["Content-Type": "application/json"],
+            body: Data(#"{"username":"synthetic","applied_role":"ic"}"#.utf8)
+        )
+    }
 }

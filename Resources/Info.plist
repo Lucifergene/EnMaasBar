@@ -11,7 +11,9 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>EnMaaS Menu Bar</string>
+	<string>EnMaasBar</string>
+	<key>CFBundleDisplayName</key>
+	<string>EnMaasBar</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleURLTypes</key>

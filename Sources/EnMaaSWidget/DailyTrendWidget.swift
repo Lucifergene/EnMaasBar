@@ -7,8 +7,8 @@ struct DailyTrendWidget: Widget {
         StaticConfiguration(kind: WidgetKind.dailyTrend.rawValue, provider: SnapshotProvider()) { entry in
             DailyTrendWidgetView(entry: entry)
         }
-        .configurationDisplayName("Daily Trend")
-        .description("Daily estimated spend with total and peak day.")
+        .configurationDisplayName("EnMaasBar · Daily Trend")
+        .description("Your personal EnMaaS daily estimated spend with totals and peak day.")
         .supportedFamilies([.systemMedium])
     }
 }
@@ -17,7 +17,7 @@ struct DailyTrendWidgetView: View {
     let entry: SnapshotEntry
 
     var body: some View {
-        let model = WidgetDisplayModel(snapshot: entry.snapshot, kind: .dailyTrend)
+        let model = WidgetDisplayModel(snapshot: entry.snapshot, kind: .dailyTrend, displayDate: entry.date)
         let trend = model.dailyTrend
 
         UsageWidgetCard(model: model, title: "Daily spend") {

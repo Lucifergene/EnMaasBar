@@ -236,13 +236,13 @@ struct UsageControllerTests {
         async let secondRefresh = controller.refresh()
         let countAfterSecondStart = await client.snapshotCallCount
 
-        #expect(countAfterFirstStart == 1)
-        #expect(countAfterSecondStart == 1)
+        #expect(countAfterFirstStart == 2)
+        #expect(countAfterSecondStart == 2)
 
         await gate.open()
         _ = await (firstRefresh, secondRefresh)
 
-        #expect((await client.snapshotCallCount) == 1)
+        #expect((await client.snapshotCallCount) == 2)
         #expect(controller.snapshot?.identity.username == "synthetic-user")
         #expect(controller.state == .ready)
     }
@@ -298,7 +298,7 @@ struct UsageControllerTests {
         async let oldRefresh = controller.refresh()
         await client.waitForSnapshotStart()
 
-        try controller.removeCredential()
+        try await controller.removeCredential()
         await gate.open()
         _ = await oldRefresh
 
@@ -307,7 +307,7 @@ struct UsageControllerTests {
         #expect(controller.state == .needsSetup)
     }
 
-    @Test func removingCredentialImmediatelyMirrorsEngineNeedsSetupState() async throws {
+    @Test func removingCredentialMirrorsEngineNeedsSetupState() async throws {
         let store = MemoryCredentialStore(value: "synthetic-key")
         let client = FakeAIRClient(
             identityHandler: { _ in
@@ -320,7 +320,7 @@ struct UsageControllerTests {
         let controller = makeController(store: store, client: client)
 
         await controller.refresh()
-        try controller.removeCredential()
+        try await controller.removeCredential()
 
         #expect(controller.state == .needsSetup)
         #expect(controller.engineState == .needsSetup)
@@ -350,17 +350,41 @@ struct UsageControllerTests {
         await controller.refreshIfDue(now: utcDate(2026, 12, 31, hour: 12).addingTimeInterval(600))
         await controller.refreshIfDue(now: utcDate(2026, 12, 31, hour: 12).addingTimeInterval(900))
 
-        #expect(countAfterUnauthorized == 1)
-        #expect((await client.snapshotCallCount) == 1)
+        #expect(countAfterUnauthorized == 2)
+        #expect((await client.snapshotCallCount) == 2)
         #expect(controller.snapshot == nil)
         #expect(controller.state == .unauthorized)
         #expect(controller.lastError != nil)
 
         try await controller.replaceCredential("valid-synthetic-key")
 
-        #expect((await client.snapshotCallCount) == 2)
+        #expect((await client.snapshotCallCount) == 4)
         #expect(controller.snapshot?.identity.username == "valid-user")
         #expect(controller.state == .ready)
+    }
+
+    @Test func menuBarPresentationPreferencesDoNotTriggerAIRRefresh() async throws {
+        let store = MemoryCredentialStore(value: "synthetic-key")
+        let client = FakeAIRClient(
+            identityHandler: { _ in AIRIdentity(username: "synthetic-user", appliedRole: "ic") },
+            snapshotHandler: { _, _, _ in try syntheticSnapshot(username: "synthetic-user") }
+        )
+        let controller = makeController(store: store, client: client)
+        await controller.refresh()
+        let suite = "enmaas.label-prefs.tests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("estimatedSpend", forKey: "menuMetric")
+        let appearance = MenuMetricModel(preferences: AppPreferences(defaults: defaults))
+        #expect(appearance.menuMetric == .enmaasMTDSpend)
+        let snapshotCallsAfterRefresh = await client.snapshotCallCount
+        #expect(snapshotCallsAfterRefresh >= 1)
+        appearance.menuMetric = .compactTokens
+        appearance.labelStyle = .iconOnly
+        #expect(AppPreferences(defaults: defaults).menuMetric == .compactTokens)
+        #expect(AppPreferences(defaults: defaults).labelStyle == .iconOnly)
+        await Task.yield()
+        #expect(await client.snapshotCallCount == snapshotCallsAfterRefresh)
     }
 
     @Test func failedRefreshRetainsSameAccountSnapshotAsStale() async throws {
@@ -386,7 +410,7 @@ struct UsageControllerTests {
         #expect(controller.state == .stale)
         #expect(controller.lastError != nil)
 
-        try controller.removeCredential()
+        try await controller.removeCredential()
         #expect(controller.snapshot == nil)
     }
 
@@ -405,13 +429,18 @@ struct UsageControllerTests {
         )
         let controller = makeController(store: store, client: client)
 
+        await controller.refresh()
+        let previousSnapshot = controller.snapshot
+        #expect(previousSnapshot != nil)
         do {
             try await controller.replaceCredential("invalid-synthetic-key")
             Issue.record("Expected invalid replacement to be rejected")
         } catch {
             #expect(store.value == "old-synthetic-key")
-            #expect((await client.identityCallCount) == 1)
-            #expect(controller.snapshot == nil)
+            #expect((await client.identityCallCount) == 2)
+            #expect(controller.snapshot == previousSnapshot)
+            #expect(controller.state == .ready)
+            #expect(controller.lastError == nil)
         }
     }
 

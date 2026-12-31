@@ -1,4 +1,9 @@
-# Development and native verification
+# EnMaasBar development and native verification
+
+EnMaasBar is the macOS product. EnMaaS Companion is the Linux Qt counterpart,
+and `enmaas` is the cross-platform CLI. Development keeps those product names
+while preserving the existing executable, bundle, widget-kind, package, and
+config identifiers.
 
 ## Local setup
 
@@ -19,40 +24,51 @@ cp config.example.json ~/.config/enmaas-menubar/config.json
 chmod 600 ~/.config/enmaas-menubar/config.json
 ```
 
-Edit only the local copy. `ENMAAS_AIR_ORIGIN` overrides it for a single shell.
-When neither value is present, the app intentionally reaches the tracked
-placeholder and displays a configuration-required state instead of sending the
-reporting key or fabricating usage.
+Set the local file to the HTTPS origin supplied by your organization. The file
+must be regular, owner-only, and under a directory owned by you that other users
+cannot write to. `ENMAAS_AIR_ORIGIN` takes precedence as a candidate. You still
+have to confirm the address during setup. A missing or invalid origin, or an
+origin that differs from the saved binding, blocks authenticated requests.
 
 ### macOS development key
 
-Use a dedicated reporting key in an owner-only file outside the repository:
+To migrate an existing owner-only reporting key file, set
+`ENMAAS_REPORTING_KEY_FILE` to its path and pass the approved HTTPS origin
+explicitly. Substitute the origin supplied by your organization for the example.
 
 ```sh
-mkdir -p ~/.config/enmaas-menubar
-chmod 700 ~/.config/enmaas-menubar
-touch ~/.config/enmaas-menubar/reporting-key
-chmod 600 ~/.config/enmaas-menubar/reporting-key
-```
-
-Put the key in the file with a secure editor, then launch with:
-
-```sh
+ENMAAS_REPORTING_KEY_FILE="$HOME/.config/enmaas-menubar/reporting-key" \
+  swift run enmaas login --confirm-origin https://air-reporting.example.internal --migrate-legacy
 bash scripts/build-app.sh
 open dist/EnMaaSMenuBar.app --args --dev-key ~/.config/enmaas-menubar/reporting-key
 ```
 
-Production builds use the dedicated Keychain item and never read a master key.
+Keep passing the original path. The CLI verifies the key before committing the
+owner-only `.bound` record beside that path and then retires the unbound file.
+Use the same `ENMAAS_REPORTING_KEY_FILE` override when provisioning a new
+development key through stdin. Production macOS launches use origin-scoped
+records in the existing Keychain service. Settings can verify an existing
+unbound record after you confirm the displayed origin.
 
 ### Linux credential provisioning
 
-```sh
-printf '%s\n' 'REPORTING_KEY' | swift run enmaas login
+Use the organization-supplied HTTPS origin in both local configuration and the
+confirmation argument. To enter a new key with Bash without echoing it:
+
+```bash
+read -rsp 'AIR personal key: ' key
+printf '\n'
+printf '%s\n' "$key" | swift run enmaas login --confirm-origin https://air-reporting.example.internal
+unset key
 ```
 
-The CLI writes `~/.config/enmaas/credential` atomically and requires mode
-`0600`. `ENMAAS_REPORTING_KEY_FILE` may point to another owner-only file.
-
+The CLI uses `~/.config/enmaas/credential` as the legacy path and writes
+`credential.bound` beside it. `XDG_CONFIG_HOME` changes the default base
+directory, and `ENMAAS_REPORTING_KEY_FILE` selects another base path under a
+trusted parent. Use `--migrate-legacy` with the confirmation argument to
+verify and migrate an existing unbound credential without entering it again.
+Failed verification preserves the legacy record. Once migration succeeds, older
+clients that require the unbound item need provisioning again.
 ## Standard verification
 
 Run all Swift targets:
@@ -67,8 +83,12 @@ Run the live, read-only AIR probe without printing the key:
 bash scripts/test-live-reporting.sh
 ```
 
-The script reads `ENMAAS_REPORTING_KEY_FILE` or defaults to
-`~/.config/enmaas-menubar/reporting-key`.
+The script reads the bound record beside `ENMAAS_REPORTING_KEY_FILE` or
+defaults to `~/.config/enmaas-menubar/reporting-key.bound`.
+
+Use `ENMAAS_REAL_TRANSPORT_TESTS=1 swift test --filter RealURLSessionTransportTests`
+with `python3` and `openssl` on PATH to check redirects and TLS against
+isolated loopback servers.
 
 Build and install the universal macOS app:
 
@@ -118,9 +138,30 @@ Verify the Homebrew tap contract:
 bash packaging/homebrew-tap/tests/tap_contract.sh
 ```
 
+Use synthetic data for every captured screenshot or fixture. Real usage values
+and internal hostnames are not committed; a capture is acceptable only when it
+is produced from the synthetic mode or from carefully redacted output.
+
+The standard native loop covers:
+
+- production Keychain behavior and explicit owner-only `--dev-key` development
+  launches;
+- popover, dashboard-window, refresh, and accessibility states through
+  `scripts/ui-smoke.swift`;
+- widget gallery privacy, setup, no-data, stale, and ready states, plus the
+  system-scheduled refresh label;
+- notification permission only after threshold alerts are enabled, never during
+  launch or ordinary refresh;
+- owner-only origin, key-file, and snapshot permissions.
+
+The opt-in Keychain integration test and live AIR smoke require local
+credentials and must never print key material. They are development checks, not
+part of the deterministic test suite.
+
 ## Native widget verification — 2026-12-31
 
-This run used the local reporting-key file at
+This run used revision `c9282b9d9b03274df7975aa83b42369e90dbf1b2` on macOS
+27.3.1 with Swift 6.4.4. It used the local reporting-key file at
 `~/.config/enmaas-menubar/reporting-key`. The key was never printed.
 
 ### Build and install
@@ -216,6 +257,16 @@ Launch the installed app with:
 open -a /Applications/EnMaaSMenuBar.app --args --dev-key ~/.config/enmaas-menubar/reporting-key
 ```
 
+Use an isolated normal app session to test production widget publication.
+`--dev-key` and `--synthetic` launches intentionally leave placed widgets and
+their production files alone. Gallery previews use a usage-free entry.
+
+After removal or an account change, the app revokes local publications and asks
+WidgetKit to reload. If Settings reports **Could not clear local widget data**,
+use **Retry widget cleanup** after restoring local access. Remove the placed
+widget if it still displays previous usage. WidgetKit controls when an already
+rendered entry is replaced.
+
 Provisioned builds try
 `~/Library/Group Containers/group.com.akundu.enmaas-menubar.shared/widget-snapshot.json`
 first when macOS resolves the group. Ad-hoc builds go directly to
@@ -224,8 +275,8 @@ which is also the fallback for provisioned builds. The widget uses its sandbox
 home directory to read that file. macOS can require user authorization for the
 app to write into the widget's container. If that location is unavailable, the
 app writes to its own Application Support directory, which the widget cannot
-read. Set `ENMAAS_WIDGET_SNAPSHOT_DIAGNOSTICS=1` at launch and capture standard
-error to see the actual write path.
+read. Set `ENMAAS_WIDGET_SNAPSHOT_DIAGNOSTICS=1` at launch to emit a write
+result code to standard error.
 
 Snapshot observed before the App Group change:
 
@@ -254,7 +305,8 @@ ui_smoke=verified refresh panel=true ready=1 required=EST. SPEND errors= windows
 
 ## Pending user-visible verification
 
-- [ ] Add-widget gallery shows all four EnMaaS widgets under the expected names.
+- [ ] Add-widget gallery shows all four EnMaasBar widgets under the expected
+      names.
 - [ ] Each widget renders correctly on the desktop at its approved size.
 - [ ] Widgets remain readable in macOS tinted, vibrant, and monochrome modes.
 - [ ] VoiceOver reads the expected state, values, period, data-through, and
@@ -269,6 +321,7 @@ PlugInKit still remember the previous bundle path. After an upgrade, open the
 new app once so Launch Services and PlugInKit re-register the embedded
 extension. If a placed widget still shows an old build after the app writes a
 fresh snapshot to a shared location, Control-click the widget and choose **Remove Widget**.
-Then Control-click the desktop, choose **Edit Widgets**, search for **EnMaaS**,
-and add the widget again. Use the PlugInKit command above to verify that the
+Then Control-click the desktop, choose **Edit Widgets**, search for
+**EnMaasBar**, and add the widget again. Use the PlugInKit command above to
+verify that the
 extension points at the current `/Applications` path.

@@ -1,6 +1,8 @@
-# EnMaaS Linux Qt companion
+# EnMaaS Companion
 
-This directory contains a standalone Qt 6 Widgets companion for Linux. It does
+This directory contains **EnMaaS Companion**, a standalone Qt 6 Widgets
+companion for Linux. It is the Linux counterpart to the macOS product
+**EnMaasBar**; it is not the SwiftUI dashboard or widget application. It does
 not require Swift to build and never talks to the network itself: every data
 request is delegated asynchronously to the `enmaas` CLI with `QProcess`.
 
@@ -16,7 +18,7 @@ request is delegated asynchronously to the `enmaas` CLI with `QProcess`.
   billed cost.
 - Missing or null spend is shown as `no data`, never as zero.
 - Exit code `2` from the CLI is shown as a credentials-setup state that points
-  to `enmaas login`; exit code `1` and malformed JSON enter an error state and
+  to CLI credential setup; exit code `1` and malformed JSON enter an error state and
   the next poll is still scheduled.
 - Only one CLI process is active at a time. A refresh cycle runs the MTD
   EnMaaS query and the five platform queries serially.
@@ -31,14 +33,21 @@ request is delegated asynchronously to the `enmaas` CLI with `QProcess`.
   the resulting state, and exits. Exit `0` means ready or stale, `1` means an
   error, and `2` means credentials setup.
 
-Before first use, provision credentials with:
+Before first use, configure the AIR origin supplied by your organization and
+provision the personal key without echoing it:
 
 ```sh
-enmaas login
+read -rs reporting_key
+printf '%s\n' "$reporting_key" | enmaas login --confirm-origin <https-origin>
+unset reporting_key
+printf '\n'
 ```
 
-The CLI reads the credential from standard input. The companion never stores or
-displays the credential.
+The CLI reads the credential from standard input, the temporary shell variable
+is cleared, and the companion never stores or displays the credential. Use
+`--migrate-legacy` with the same confirmation argument to verify and migrate an
+existing unbound credential.
+[Credential setup](../../docs/development.md#linux-credential-provisioning)
 
 ## Build prerequisites
 

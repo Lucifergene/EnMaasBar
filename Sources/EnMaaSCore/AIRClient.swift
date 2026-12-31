@@ -5,6 +5,7 @@ import FoundationNetworking
 
 public enum AIRClientError: Error, Equatable, Sendable {
     case originNotConfigured
+    case invalidOrigin
     case unauthorized
     case forbidden
     case unexpectedStatusCode(Int)
@@ -108,12 +109,26 @@ public protocol AIRReporting: Sendable {
     ) async throws -> UsageSnapshot
 }
 
+extension AIRReporting {
+    func snapshot(
+        key: String,
+        selection: UsageSelection,
+        now: Date,
+        identity: AIRIdentity
+    ) async throws -> UsageSnapshot {
+        try await snapshot(key: key, selection: selection, now: now)
+    }
+}
+
 public struct AIRClient: AIROverviewReporting {
     private static let maximumInclusiveDays = 730
 
     private let transport: HTTPTransport
     private let retryDelay: @Sendable (TimeInterval) async throws -> Void
-    private let originConfiguration: AIROriginConfiguration
+    private let originConfiguration: AIROriginConfiguration?
+    private let validateOrigin: @Sendable () throws -> Void
+
+    package var resolvedOriginConfiguration: AIROriginConfiguration? { originConfiguration }
 
     public init(transport: HTTPTransport) {
         self.init(
@@ -125,24 +140,13 @@ public struct AIRClient: AIROverviewReporting {
 
     public init(
         transport: HTTPTransport,
-        originConfiguration: AIROriginConfiguration
-    ) {
-        self.init(
-            transport: transport,
-            retryDelay: AIRClient.defaultRetryDelay,
-            originConfiguration: originConfiguration
-        )
-    }
-
-    public init(
-        transport: HTTPTransport,
         origin: URL,
         retryDelay: @escaping @Sendable (TimeInterval) async throws -> Void
     ) {
         self.init(
             transport: transport,
             retryDelay: retryDelay,
-            originConfiguration: AIROriginConfiguration(origin: origin)
+            originConfiguration: AIROriginResolver.explicitConfiguration(origin)
         )
     }
 
@@ -163,12 +167,14 @@ public struct AIRClient: AIROverviewReporting {
 
     init(
         transport: HTTPTransport,
-        retryDelay: @escaping @Sendable (TimeInterval) async throws -> Void,
-        originConfiguration: AIROriginConfiguration
+        retryDelay: @escaping @Sendable (TimeInterval) async throws -> Void = AIRClient.defaultRetryDelay,
+        originConfiguration: AIROriginConfiguration?,
+        validateOrigin: @escaping @Sendable () throws -> Void = {}
     ) {
         self.transport = transport
         self.retryDelay = retryDelay
         self.originConfiguration = originConfiguration
+        self.validateOrigin = validateOrigin
     }
 
     public func identity(key: String) async throws -> AIRIdentity {
@@ -181,11 +187,27 @@ public struct AIRClient: AIROverviewReporting {
         selection: UsageSelection,
         now: Date
     ) async throws -> UsageSnapshot {
+        let identity = try await identity(key: key)
+        return try await snapshot(
+            key: key,
+            selection: selection,
+            now: now,
+            identity: identity
+        )
+    }
+
+    public func snapshot(
+        key: String,
+        selection: UsageSelection,
+        now: Date,
+        identity: AIRIdentity
+    ) async throws -> UsageSnapshot {
         try await snapshot(
             key: key,
             selection: selection,
             now: now,
-            dailyModelFilter: nil
+            dailyModelFilter: nil,
+            identity: identity
         )
     }
 
@@ -196,6 +218,22 @@ public struct AIRClient: AIROverviewReporting {
         dailyModelFilter: String?
     ) async throws -> UsageSnapshot {
         let identity = try await identity(key: key)
+        return try await snapshot(
+            key: key,
+            selection: selection,
+            now: now,
+            dailyModelFilter: dailyModelFilter,
+            identity: identity
+        )
+    }
+
+    public func snapshot(
+        key: String,
+        selection: UsageSelection,
+        now: Date,
+        dailyModelFilter: String?,
+        identity: AIRIdentity
+    ) async throws -> UsageSnapshot {
         let window = try selection.window(now: now)
         let historyWindows = window.split(maxInclusiveDays: Self.maximumInclusiveDays)
         var usageResponses: [PersonalUsageResponse] = []
@@ -301,6 +339,7 @@ public struct AIRClient: AIROverviewReporting {
     func perform(_ request: URLRequest) async throws -> HTTPResponse {
         for attempt in 0..<3 {
             try Task.checkCancellation()
+            try validateOrigin()
             do {
                 let response = try await transport.send(request)
 
@@ -325,15 +364,14 @@ public struct AIRClient: AIROverviewReporting {
                 return response
             } catch let error as AIRClientError {
                 throw error
-            } catch is HTTPTransportError {
-                throw AIRClientError.unexpectedResponse
+            } catch HTTPTransportError.transientNetwork where attempt < 2 {
+                try await retryDelay(backoffDelay(attempt: attempt))
+            } catch let error as HTTPTransportError {
+                throw error
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                if attempt == 2 {
-                    throw AIRClientError.unexpectedResponse
-                }
-                try await retryDelay(backoffDelay(attempt: attempt))
+                throw AIRClientError.unexpectedResponse
             }
         }
 
@@ -369,9 +407,10 @@ public struct AIRClient: AIROverviewReporting {
     }
 
     func request(path: String, query: [String: String], key: String) throws -> URLRequest {
-        guard !originConfiguration.isPlaceholder else {
-            throw AIRClientError.originNotConfigured
-        }
+        guard let originConfiguration else { throw AIRClientError.invalidOrigin }
+        guard !originConfiguration.isPlaceholder else { throw AIRClientError.originNotConfigured }
+        try validateOrigin()
+        let key = try ReportingCredential.validate(key)
         var components = URLComponents(
             url: originConfiguration.origin,
             resolvingAgainstBaseURL: false

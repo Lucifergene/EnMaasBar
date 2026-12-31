@@ -1,5 +1,10 @@
 @testable import EnMaaSCore
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Testing
 
 private final class SnapshotWriteProbe: @unchecked Sendable {
@@ -134,6 +139,53 @@ private func collectJSONKeys(_ value: Any) -> Set<String> {
 }
 
 struct WidgetSnapshotTests {
+    @Test func unexpectedCostMetadataSuppressesEveryMonetaryProjectionButKeepsCounts() throws {
+        let report = try decodeUsageFixture("unexpected-cost")
+        let now = utcDate(2026, 12, 31, hour: 10, minute: 8)
+        let window = try UsageSelection.thisMonth.window(now: now)
+        let snapshot = UsageSnapshot(
+            identity: AIRIdentity(username: "synthetic-user", appliedRole: "ic"),
+            window: window,
+            report: report,
+            metrics: report.metrics,
+            modelRows: [
+                ModelUsageRow(
+                    model: "synthetic-model",
+                    provider: "synthetic-provider",
+                    metrics: report.metrics,
+                    activeUsers: 1
+                )
+            ],
+            providerRows: [],
+            dailyRows: [
+                DailyUsageRow(
+                    day: "2026-12-30",
+                    partial: false,
+                    metrics: report.metrics
+                )
+            ],
+            source: report.source,
+            refreshedAt: now
+        )
+        let overview = PersonalOverview(
+            enmaasMTD: snapshot,
+            platforms: [],
+            refreshedAt: now
+        )
+
+        let widgetSnapshot = WidgetSnapshot(overview: overview, state: .ready)
+
+        #expect(!widgetSnapshot.costAvailable)
+        #expect(widgetSnapshot.metrics.spendUSD == Decimal(string: "8.90")!)
+        #expect(widgetSnapshot.metrics.requests == 1)
+        #expect(widgetSnapshot.metrics.totalTokens == 4)
+        #expect(widgetSnapshot.modelShares.map(\.spendUSD) == [Decimal(string: "8.90")!])
+        #expect(widgetSnapshot.modelShares.map(\.requests) == [1])
+        #expect(widgetSnapshot.dailySeries.map(\.spendUSD) == [Decimal(string: "8.90")!])
+        #expect(widgetSnapshot.dailySeries.map(\.costAvailable) == [false])
+        #expect(widgetSnapshot.dailySeries.map(\.requests) == [1])
+    }
+
     @Test func testSnapshotStoreCreatesTheWidgetContainerWhenMissing() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -262,6 +314,7 @@ struct WidgetSnapshotTests {
             "dataThrough",
             "metrics",
             "spendUSD",
+            "costAvailable",
             "requests",
             "totalTokens",
             "modelShares",
@@ -339,5 +392,111 @@ struct WidgetSnapshotTests {
         #expect(decoded?.state == .ready)
         #expect(decoded?.modelShares.isEmpty == true)
         #expect(decoded?.dailySeries.isEmpty == true)
+    }
+}
+
+extension WidgetSnapshotTests {
+    @Test func newerFallbackWinsOverStalePreferredCopy() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let preferred = directory.appending(path: "group/widget-snapshot.json")
+        let fallback = directory.appending(path: "widget/widget-snapshot.json")
+        let old = makeSnapshot(state: .stale)
+        let latest = makeSnapshot(state: .ready)
+        try WidgetSnapshotStore(fileURL: preferred).save(old)
+        try WidgetSnapshotStore(fileURL: fallback).save(latest)
+        let reader = WidgetSnapshotStore(groupFileURL: preferred, widgetFileURL: fallback)
+        #expect(try reader.load() == latest)
+    }
+
+    @Test func readsRejectUnversionedSnapshotsFromOlderAppVersions() throws {
+        let (store, file) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(makeSnapshot()).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        #expect(try store.load() == nil)
+    }
+}
+
+extension WidgetSnapshotTests {
+    @Test func invalidationRevokesAllCopiesAndRejectsTheSupersededWriter() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let preferred = directory.appending(path: "group/widget-snapshot.json")
+        let fallback = directory.appending(path: "widget/widget-snapshot.json")
+        let applicationSupport = directory.appending(path: "app/widget-snapshot.json")
+        let probe = SnapshotWriteProbe(fileURL: preferred)
+        let store = WidgetSnapshotStore(
+            groupFileURL: preferred, widgetFileURL: fallback, applicationSupportFileURL: applicationSupport
+        ) { probe.recordSuccessfulWrite() }
+
+        guard case .cleared(let oldGeneration) = store.invalidate() else {
+            Issue.record("Initial widget invalidation failed")
+            return
+        }
+        let oldSnapshot = makeSnapshot(state: .stale)
+        try store.save(oldSnapshot, generation: oldGeneration)
+        try WidgetSnapshotStore(fileURL: fallback).save(oldSnapshot, generation: oldGeneration)
+        try WidgetSnapshotStore(fileURL: applicationSupport).save(oldSnapshot, generation: oldGeneration)
+        for file in [preferred, fallback, applicationSupport] {
+            #expect(FileManager.default.fileExists(atPath: file.path))
+        }
+
+        guard case .cleared(let current) = store.invalidate() else {
+            Issue.record("Widget invalidation failed")
+            return
+        }
+        #expect(current != oldGeneration)
+        #expect(try store.load() == nil)
+        #expect(probe.observation.count == 3)
+        #expect(!probe.observation.fileExisted)
+        for file in [preferred, fallback, applicationSupport] {
+            #expect(!FileManager.default.fileExists(atPath: file.path))
+        }
+
+        #expect(throws: WidgetSnapshotStorageIssue.supersededGeneration) {
+            try store.save(oldSnapshot, generation: oldGeneration)
+        }
+        let currentSnapshot = makeSnapshot()
+        try store.save(currentSnapshot, generation: current)
+        #expect(try store.load() == currentSnapshot)
+    }
+
+    @Test func blockedWidgetWriteReturnsTypedFailureAndLeavesNoReadableSnapshot() throws {
+        let (store, file) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        guard case .cleared(let generation) = store.invalidate() else {
+            Issue.record("Initial widget invalidation failed")
+            return
+        }
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        #expect(throws: WidgetSnapshotStorageIssue.cannotWrite) {
+            try store.save(makeSnapshot(), generation: generation)
+        }
+        #expect(try store.load() == nil)
+    }
+}
+
+extension WidgetSnapshotTests {
+    @Test(.enabled(if: geteuid() != 0))
+    func readOnlyParentCannotLeaveThePreviousPublicationReadable() throws {
+        let (store, file) = try makeStore()
+        let parent = file.deletingLastPathComponent()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: parent.path)
+            try? FileManager.default.removeItem(at: parent)
+        }
+        try store.save(makeSnapshot())
+        #expect(try store.load() != nil)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: parent.path)
+
+        #expect(store.invalidate() == .incomplete)
+        let reader = WidgetSnapshotStore(fileURL: file)
+        #expect((try? reader.load()) == nil)
     }
 }

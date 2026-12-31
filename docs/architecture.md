@@ -1,9 +1,9 @@
-# Architecture
+# EnMaasBar architecture
 
-Personal AI Usage Monitor is split into a portable Swift core and thin platform
-layers. The core owns configuration, credentials, network requests, decoding,
-aggregation, and state transitions. The macOS app and widgets render those
-states. The Linux companion delegates all network access to the CLI.
+EnMaasBar is split into a portable Swift core and thin platform layers. The
+core owns configuration, credentials, network requests, decoding, aggregation,
+and state transitions. The macOS app and widgets render those states. EnMaaS
+Companion on Linux delegates all network access to the `enmaas` CLI.
 
 ## Targets
 
@@ -19,7 +19,7 @@ states. The Linux companion delegates all network access to the CLI.
 - **Integrations/Linux** — Qt 6 Widgets companion. It launches the CLI with
   `QProcess`, has no shell interpolation, and allows only one poll in flight.
 
-## AIR origin resolution
+## AIR origin selection and trust
 
 `AIROriginResolver` is shared by the macOS app and CLI:
 
@@ -27,10 +27,20 @@ states. The Linux companion delegates all network access to the CLI.
 2. `airOrigin` from `~/.config/enmaas-menubar/config.json`
 3. `https://air-reporting.example.internal`
 
-The configuration file must be a regular file with no group or world
-permission bits. The placeholder is treated as a configuration-required state:
-`AIRClient` refuses to construct a request, sends no credential, and publishes
-an explicit error rather than fabricating a zero-value response.
+This precedence selects the effective candidate origin; it does not establish
+trust. The request boundary is candidate selection, confirmation that the
+organization approves that origin, credential loading, and then an
+authenticated request. An AIR service owner must approve a real origin out of
+band, and a key verified against one origin must never be treated as proof for
+another origin. The configuration file must be a regular file with no group or
+world permission bits. The placeholder is treated as a configuration-required
+state: `AIRClient` refuses to construct a request, sends no credential, and
+publishes an explicit error rather than fabricating a zero-value response.
+
+Normal launches use the dedicated Keychain credential and read it only when the
+engine needs it for a refresh. Explicit `--dev-key <path>` development launches
+retain the owner-only file path described in
+[development.md](development.md#macos-development-key).
 
 ## Refresh and snapshot flow
 
@@ -55,6 +65,13 @@ clamp `Retry-After` to 300 seconds.
 The selected dashboard range and the month-to-date overview are deliberately
 separate. Changing a deep-dive range does not change the overview used for the
 menu-bar default metric, widgets, and all-platform month-to-date total.
+
+`UsageEngine` owns the refresh lifecycle and snapshot publication; the macOS
+`UsageController` is the MainActor adapter that exposes state to SwiftUI. On an
+account change, the engine invalidates in-flight generations and clears its
+in-memory snapshot. The persisted widget projection is a separate snapshot-store
+boundary and must be invalidated before a new account is published; the
+next-cycle plan tracks that fail-closed cleanup requirement.
 
 ## Personal overview
 
@@ -83,11 +100,15 @@ order:
    for ad-hoc builds.
 3. The host app’s Application Support directory only as a final fallback when a
    protected location is unavailable. The widget cannot read this fallback, so
-   a diagnostic path is available with `ENMAAS_WIDGET_SNAPSHOT_DIAGNOSTICS=1`.
+   a write result code is available with `ENMAAS_WIDGET_SNAPSHOT_DIAGNOSTICS=1`.
 
-The file is written atomically with mode `0600` in a mode-`0700` directory. The
-snapshot contains no credential, origin, cookie, authentication header, or raw
-API response.
+The snapshot and its publication marker are staged with mode `0600` before
+atomic replacement. The reader selects the newest marker and requires its
+publication ID to match the snapshot. Account transitions write revocation
+markers before purging all candidate files. Only the engine's resulting
+generation can publish after that transition. Snapshot payloads and markers
+contain no account identifier, credential, origin, or raw API response.
+Development-key and synthetic launches leave the production widget store alone.
 
 ## Data integrity rules
 

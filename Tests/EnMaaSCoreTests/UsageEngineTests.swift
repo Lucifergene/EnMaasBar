@@ -27,7 +27,7 @@ struct UsageEngineTests {
         await gate.open()
         _ = await (first, second)
 
-        #expect(await client.snapshotCallCount == 1)
+        #expect(await client.snapshotCallCount == 2)
         guard case .ready? = await iterator.next() else {
             Issue.record("Expected the stream to publish a ready state")
             return
@@ -128,13 +128,13 @@ struct UsageEngineTests {
         await engine.refreshIfDue(now: now.addingTimeInterval(600))
         await engine.refreshIfDue(now: now.addingTimeInterval(900))
 
-        #expect(await client.snapshotCallCount == 1)
+        #expect(await client.snapshotCallCount == 2)
         #expect(await engine.state == .failed("Sign-in required"))
         #expect(await engine.snapshot == nil)
 
         try await engine.replaceCredential("valid-synthetic-key")
 
-        #expect(await client.snapshotCallCount == 2)
+        #expect(await client.snapshotCallCount == 4)
         #expect(await engine.snapshot?.identity.username == "valid-user")
     }
 
@@ -157,6 +157,22 @@ struct UsageEngineTests {
         #expect(await engine.snapshot?.window.end == utcDate(2026, 12, 31))
     }
 
+    @Test func launchWithoutCredentialDoesNotStartAutomaticRefresh() async throws {
+        let clock = StartupClock()
+        let client = FakeAIRClient { _, _, _ in try syntheticSnapshot(username: "unexpected") }
+        let engine = UsageEngine(
+            credentialStore: MemoryCredentialStore(),
+            reportingClient: client,
+            clock: { await clock.read() },
+            timerSleep: { _ in throw CancellationError() }
+        )
+
+        await engine.start()
+        #expect(await clock.readCount == 0)
+        #expect(await client.snapshotCallCount == 0)
+        #expect(await engine.state == .needsSetup)
+    }
+
     @Test func timerWaitsForTheRemainingIntervalAfterLaunchRefresh() async throws {
         let timing = ManualRefreshTiming(now: now)
         let launchFinishedAt = now.addingTimeInterval(10)
@@ -172,13 +188,13 @@ struct UsageEngineTests {
         )
 
         await engine.start()
-        #expect(await client.snapshotCallCount == 1)
+        #expect(await client.snapshotCallCount == 2)
         await timing.setNow(now.addingTimeInterval(300))
         await timing.releaseFirstSleep()
         await timing.waitForSecondSleep()
 
         #expect(await timing.delays == [300, 10])
-        #expect(await client.snapshotCallCount == 1)
+        #expect(await client.snapshotCallCount == 2)
     }
 
     private func makeEngine(
@@ -334,6 +350,7 @@ private actor FakeAIRClient: AIRReporting {
     private(set) var snapshotCallCount = 0
     private var snapshotHandler: @Sendable (String, UsageSelection, Date) async throws -> UsageSnapshot
     private var startedContinuations: [CheckedContinuation<Void, Never>] = []
+    private var thisMonthPause: (requested: Gate, release: Gate)?
 
     init(
         snapshotHandler: @escaping @Sendable (String, UsageSelection, Date) async throws -> UsageSnapshot
@@ -353,6 +370,11 @@ private actor FakeAIRClient: AIRReporting {
         snapshotCallCount += 1
         startedContinuations.forEach { $0.resume() }
         startedContinuations.removeAll()
+        if selection == .thisMonth, let pause = thisMonthPause {
+            thisMonthPause = nil
+            await pause.requested.open()
+            await pause.release.wait()
+        }
         return try await snapshotHandler(key, selection, now)
     }
 
@@ -365,6 +387,10 @@ private actor FakeAIRClient: AIRReporting {
 
     func setSnapshotFailure() {
         snapshotHandler = { _, _, _ in throw AIRClientError.unexpectedResponse }
+    }
+
+    func armThisMonthPause(requested: Gate, release: Gate) {
+        thisMonthPause = (requested, release)
     }
 }
 
@@ -386,4 +412,133 @@ private func syntheticSnapshot(
         source: report.source,
         refreshedAt: now
     )
+}
+
+extension UsageEngineTests {
+    @Test func removalRevokesWidgetWhileOldRequestIsInFlight() async throws {
+        let widget = temporaryWidgetStore()
+        defer { try? FileManager.default.removeItem(at: widget.fileURL.deletingLastPathComponent()) }
+        let requested = Gate()
+        let release = Gate()
+        let client = FakeAIRClient { _, selection, now in
+            return try syntheticSnapshot(username: "old-user", selection: selection, now: now)
+        }
+        let engine = UsageEngine(
+            credentialStore: MemoryCredentialStore(value: "old-key"), reportingClient: client,
+            clock: { now }, widgetSnapshotStore: widget
+        )
+        await engine.refresh()
+        #expect(try widget.load() != nil)
+        await client.armThisMonthPause(requested: requested, release: release)
+        async let pending: Void = engine.setSelection(.thisMonth)
+        await requested.wait()
+        do {
+            try await engine.removeCredential()
+            #expect(try widget.load() == nil)
+        } catch {
+            await release.open()
+            throw error
+        }
+        await release.open()
+        await pending
+        #expect(try widget.load() == nil)
+    }
+
+    @Test func replacementRevokesWidgetBeforeNewAccountFetchCompletes() async throws {
+        let widget = temporaryWidgetStore()
+        defer { try? FileManager.default.removeItem(at: widget.fileURL.deletingLastPathComponent()) }
+        let requested = Gate()
+        let release = Gate()
+        let client = FakeAIRClient { key, _, _ in
+            if key == "new-key" {
+                await requested.open()
+                await release.wait()
+            }
+            return try syntheticSnapshot(username: key)
+        }
+        let engine = UsageEngine(
+            credentialStore: MemoryCredentialStore(value: "old-key"), reportingClient: client,
+            clock: { now }, widgetSnapshotStore: widget
+        )
+        await engine.refresh()
+        #expect(try widget.load() != nil)
+        async let replacement: Void = engine.replaceCredential("new-key")
+        await requested.wait()
+        do {
+            #expect(try widget.load() == nil)
+        } catch {
+            await release.open()
+            throw error
+        }
+        await release.open()
+        try await replacement
+        #expect(await engine.snapshot?.identity.username == "new-key")
+        #expect(try widget.load() != nil)
+    }
+
+    @Test(arguments: [false, true])
+    func restartWithoutUsableAuthenticationRevokesPreviousWidget(unauthorized: Bool) async throws {
+        let widget = temporaryWidgetStore()
+        defer { try? FileManager.default.removeItem(at: widget.fileURL.deletingLastPathComponent()) }
+        let first = UsageEngine(
+            credentialStore: MemoryCredentialStore(value: "old-key"),
+            reportingClient: FakeAIRClient { _, _, _ in try syntheticSnapshot(username: "old-user") },
+            clock: { now }, widgetSnapshotStore: widget
+        )
+        await first.refresh()
+        #expect(try widget.load() != nil)
+
+        let restarted = UsageEngine(
+            credentialStore: MemoryCredentialStore(value: unauthorized ? "expired-key" : nil),
+            reportingClient: FakeAIRClient { _, _, _ in throw AIRClientError.unauthorized },
+            clock: { now }, widgetSnapshotStore: widget
+        )
+        await restarted.refresh()
+        #expect(try widget.load() == nil)
+        #expect(await restarted.state == (unauthorized ? .failed("Sign-in required") : .needsSetup))
+    }
+
+    @Test func inaccessibleWidgetPurgeSurfacesLocalFailure() async throws {
+        let widget = temporaryWidgetStore()
+        let parent = widget.fileURL.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        let engine = UsageEngine(
+            credentialStore: MemoryCredentialStore(value: "old-key"),
+            reportingClient: FakeAIRClient { _, _, _ in try syntheticSnapshot(username: "old-user") },
+            clock: { now }, widgetSnapshotStore: widget
+        )
+        await engine.refresh()
+        #expect(try widget.load() != nil)
+        let payload = try Data(contentsOf: widget.fileURL)
+        try FileManager.default.removeItem(at: widget.fileURL)
+        try FileManager.default.createDirectory(at: widget.fileURL, withIntermediateDirectories: false)
+        try payload.write(to: widget.fileURL.appending(path: "blocked-snapshot.json"))
+
+        try await engine.removeCredential()
+        #expect(await engine.state == .failed("Could not clear local widget data"))
+        #expect(await engine.widgetStorageIssue == .cannotClear)
+        #expect(try widget.load() == nil)
+
+        try FileManager.default.removeItem(at: widget.fileURL)
+        await engine.retryWidgetCleanup()
+        #expect(await engine.state == .needsSetup)
+        #expect(await engine.widgetStorageIssue == nil)
+        #expect(try widget.load() == nil)
+    }
+
+    private func temporaryWidgetStore() -> WidgetSnapshotStore {
+        WidgetSnapshotStore(fileURL: FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            .appendingPathComponent("widget-snapshot.json"))
+    }
+}
+
+private actor StartupClock {
+    private(set) var readCount = 0
+
+    func read() -> Date {
+        readCount += 1
+        return utcDate(2026, 12, 31, hour: 12)
+    }
 }

@@ -11,7 +11,7 @@ enum EnMaaSCLI {
     static func main() async {
         let execution = await CLI.run(
             arguments: CommandLine.arguments,
-            standardInput: FileHandle.standardInput.readDataToEndOfFile()
+            readStandardInput: CLI.readLoginInput
         )
 
         FileHandle.standardOutput.write(Data(execution.stdout.utf8))
@@ -57,8 +57,10 @@ enum CLI {
         arguments: [String],
         environment: [String: String] = ProcessInfo.processInfo.environment,
         standardInput: Data = Data(),
+        readStandardInput: (@Sendable () throws -> Data)? = nil,
         credentialStore: (any CredentialStoring)? = nil,
         reportingClient: (any AIRReporting)? = nil,
+        transport: (any HTTPTransport)? = nil,
         now: @escaping @Sendable () async -> Date = { Date() }
     ) async -> CLIExecution {
         let command: String
@@ -74,109 +76,122 @@ enum CLI {
             options = arguments[...]
         }
 
-        let store = credentialStore ?? makeCredentialStore(environment: environment)
         do {
             switch command {
             case "login":
-                return try login(options: options, standardInput: standardInput, store: store)
+                let login = try parseLoginOptions(options)
+                let store = try originStore(credentialStore, environment: environment)
+                let connection = makeConnection(store: store, environment: environment, transport: transport)
+                let confirmation = try connection.confirmOrigin(login.origin)
+                if login.migrateLegacy {
+                    _ = try await connection.migrateLegacy(at: confirmation)
+                } else {
+                    let data = try readStandardInput?() ?? standardInput
+                    let key = try ReportingCredential.parse(data)
+                    let verified = try await connection.verify(key: key, at: confirmation)
+                    try connection.save(verified)
+                }
+                return CLIExecution(stdout: "Credential saved.\n", stderr: "", exitCode: 0)
             case "status":
-                let client = try reportingClient ?? makeAIRClient(environment: environment)
-                return try await status(
-                    options: Array(options),
-                    store: store,
-                    client: client,
-                    now: now
-                )
+                let parsedOptions = try parseStatusOptions(Array(options))
+                let key: String
+                let client: any AIRReporting
+                if let credentialStore, let reportingClient {
+                    // Internal test injection. Executable callers always use preflight.
+                    guard let value = try credentialStore.load() else { return missingCredential }
+                    key = value
+                    client = reportingClient
+                } else {
+                    let store = try originStore(credentialStore, environment: environment)
+                    guard let session = try makeConnection(store: store, environment: environment, transport: transport).session() else {
+                        return missingCredential
+                    }
+                    key = session.key
+                    client = session.client
+                }
+                return try await status(options: parsedOptions, key: key, client: client, now: now)
             default:
-                return CLIExecution(
-                    stdout: "",
-                    stderr: "Error: usage: enmaas status [--json] [--start <yyyy-MM-dd>] [--end <yyyy-MM-dd>] [--platform <name>]\n",
-                    exitCode: 1
-                )
+                throw CLIError.usage
             }
         } catch let error as CredentialStoreError {
             let reason: String
             switch error {
-            case .unsafePermissions:
-                reason = "unsafe permissions"
-            case .invalidValue, .unexpectedStatus:
-                reason = "credentials unavailable"
+            case .unsafePermissions: reason = "unsafe permissions"
+            case .invalidValue: reason = "credential is invalid"
+            case .fileAccessFailed: reason = "credential file unavailable"
+            case .keychainAccessDenied: reason = "Keychain access denied"
+            case .keychainUnavailable, .unexpectedStatus: reason = "Keychain unavailable"
             }
+            return CLIExecution(stdout: "", stderr: "Credential error: \(reason)\n", exitCode: 2)
+        } catch AIRConnectionError.legacyConfirmationRequired {
             return CLIExecution(
-                stdout: "",
-                stderr: "Credential error: \(reason)\n",
+                stdout: "", stderr: "Credential error: confirm the AIR origin to migrate the legacy key\n",
                 exitCode: 2
             )
+        } catch AIRConnectionError.mismatchedOrigin {
+            return CLIExecution(stdout: "", stderr: "Credential error: AIR origin mismatch\n", exitCode: 2)
+        } catch CLIError.usage {
+            return CLIExecution(stdout: "", stderr: "Error: \(CLIError.usage.message)\n", exitCode: 1)
         } catch {
             return CLIExecution(
-                stdout: "",
-                stderr: "Fetch/decode error: \(safeErrorMessage(error))\n",
+                stdout: "", stderr: "Fetch/decode error: \(safeErrorMessage(error))\n",
                 exitCode: 1
             )
         }
     }
 
-    private static func login(
-        options: ArraySlice<String>,
-        standardInput: Data,
-        store: any CredentialStoring
-    ) throws -> CLIExecution {
-        guard options.isEmpty else {
-            throw CLIError.usage
-        }
-        guard let rawValue = String(data: standardInput, encoding: .utf8) else {
-            throw CLIError.invalidCredential
-        }
-        let key = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else {
-            throw CLIError.invalidCredential
-        }
+    private static let missingCredential = CLIExecution(
+        stdout: "", stderr: "Credential error: credentials missing\n", exitCode: 2
+    )
 
-        try store.save(key)
-        return CLIExecution(
-            stdout: "Credential saved.\n",
-            stderr: "",
-            exitCode: 0
-        )
+    private static func parseLoginOptions(_ options: ArraySlice<String>) throws -> (origin: URL, migrateLegacy: Bool) {
+        let values = Array(options)
+        guard values.count == 2 || values.count == 3,
+              values[0] == "--confirm-origin",
+              let origin = URL(string: values[1]),
+              values.count == 2 || values[2] == "--migrate-legacy"
+        else { throw CLIError.usage }
+        return (origin, values.count == 3)
+    }
+
+    static func readLoginInput() throws -> Data {
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 512)
+        while data.count <= ReportingCredential.maximumBytes {
+            let size = min(buffer.count, ReportingCredential.maximumBytes + 1 - data.count)
+            let count = buffer.withUnsafeMutableBytes { read(STDIN_FILENO, $0.baseAddress, size) }
+            if count == 0 { return data }
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { throw CredentialStoreError.fileAccessFailed }
+            let bytes = buffer.prefix(count)
+            if let newline = bytes.firstIndex(of: 10) {
+                data.append(contentsOf: bytes[..<newline])
+                guard bytes[bytes.index(after: newline)...].allSatisfy({ [9, 10, 13, 32].contains($0) }) else {
+                    throw CredentialStoreError.invalidValue
+                }
+                return data
+            }
+            data.append(contentsOf: bytes)
+        }
+        throw CredentialStoreError.invalidValue
     }
 
     private static func status(
-        options: [String],
-        store: any CredentialStoring,
+        options: StatusOptions,
+        key: String,
         client: any AIRReporting,
         now: @escaping @Sendable () async -> Date
     ) async throws -> CLIExecution {
-        let parsedOptions = try parseStatusOptions(options)
-        guard let key = try store.load() else {
-            return CLIExecution(
-                stdout: "",
-                stderr: "Credential error: credentials missing\n",
-                exitCode: 2
-            )
-        }
-
         let currentTime = await now()
-        if case .usagePlatform(let usagePlatform) = parsedOptions.platform {
+        if case .usagePlatform(let usagePlatform) = options.platform {
             guard let platformClient = client as? PlatformActivityReporting else {
                 throw CLIError.unsupportedPlatform
             }
-            let snapshot = try await platformClient.platformActivity(
-                key: key,
-                platform: usagePlatform
-            )
-            return try render(
-                platformSnapshot: snapshot,
-                json: parsedOptions.json,
-                refreshedAt: currentTime
-            )
+            let snapshot = try await platformClient.platformActivity(key: key, platform: usagePlatform)
+            return try render(platformSnapshot: snapshot, json: options.json, refreshedAt: currentTime)
         }
 
-        return try await enmaasStatus(
-            parsedOptions: parsedOptions,
-            key: key,
-            client: client,
-            currentTime: currentTime
-        )
+        return try await enmaasStatus(parsedOptions: options, key: key, client: client, currentTime: currentTime)
     }
 
     private static func enmaasStatus(
@@ -204,26 +219,30 @@ enum CLI {
         return try render(snapshot: snapshot, json: parsedOptions.json)
     }
 
-    static func makeCredentialStore(
-        environment: [String: String]
-    ) -> any CredentialStoring {
+    static func makeCredentialStore(environment: [String: String]) -> any OriginCredentialStoring {
         if let path = environment["ENMAAS_REPORTING_KEY_FILE"], !path.isEmpty {
-            return FileCredentialStore(fileURL: URL(fileURLWithPath: path))
+            return FileCredentialStore(fileURL: URL(fileURLWithPath: (path as NSString).expandingTildeInPath))
         }
-        return DefaultCredentialStore.make()
+        return DefaultCredentialStore.make(environment: environment)
     }
 
-    static func makeAIRClient(
+    private static func originStore(
+        _ injected: (any CredentialStoring)?, environment: [String: String]
+    ) throws -> any OriginCredentialStoring {
+        guard let injected else { return makeCredentialStore(environment: environment) }
+        guard let store = injected as? any OriginCredentialStoring else { throw CredentialStoreError.invalidValue }
+        return store
+    }
+
+    static func makeConnection(
+        store: any OriginCredentialStoring,
         environment: [String: String],
-        homeDirectory: URL? = nil
-    ) throws -> AIRClient {
-        AIRClient(
-            transport: URLSessionTransport(),
-            originConfiguration: try AIROriginResolver.resolve(
-                environment: environment,
-                homeDirectory: homeDirectory
-            )
-        )
+        homeDirectory: URL? = nil,
+        transport: (any HTTPTransport)? = nil
+    ) -> AIRConnection {
+        AIRConnection(store: store, transport: transport ?? URLSessionTransport()) {
+            try AIROriginResolver.resolve(environment: environment, homeDirectory: homeDirectory)
+        }
     }
 
     private struct StatusOptions {
@@ -449,16 +468,7 @@ enum CLI {
     }
 
     private static func platformDataThrough(_ snapshot: PlatformActivitySnapshot) -> String? {
-        if let completeThrough = snapshot.coverage?.completeThrough {
-            return completeThrough
-        }
-        if let period = snapshot.period {
-            return formatDay(period.end)
-        }
-        if let lastSuccessfulSyncAt = snapshot.coverage?.lastSuccessfulSyncAt {
-            return formatDay(lastSuccessfulSyncAt)
-        }
-        return nil
+        snapshot.coverage?.completeThrough
     }
 
     private static func string(_ value: Decimal) -> String {
@@ -487,43 +497,19 @@ enum CLI {
         if let cliError = error as? CLIError {
             return cliError.message
         }
-        if let airError = error as? AIRClientError {
-            switch airError {
-            case .originNotConfigured: return UsageEngine.airOriginNotConfiguredMessage
-            case .unauthorized: return "Sign-in required"
-            case .forbidden: return "Access denied"
-            case .unexpectedStatusCode: return "Service unavailable"
-            case .unexpectedResponse: return "Unexpected response"
-            case .sourceUnavailable: return "Source unavailable"
-            case .integerOverflow: return "Usage data overflow"
-            case .mixedSourceMetadata: return "Source changed during refresh"
-            }
-        }
-        if let originError = error as? AIROriginResolverError {
-            switch originError {
-            case .invalidOverride, .invalidConfiguration:
-                return "AIR origin configuration is invalid"
-            case .unsafeConfigurationPermissions:
-                return "AIR origin config file must be owner-only"
-            }
-        }
-        if error is UsageWindowError {
-            return "Invalid date range"
-        }
-        return "Unexpected response"
+        if error is UsageWindowError { return "Invalid date range" }
+        return UsageEngine.message(for: error)
     }
 
     private enum CLIError: Error {
         case usage
-        case invalidCredential
         case unsupportedPlatform
 
         var message: String {
             switch self {
             case .usage:
-                "usage: enmaas status [--json] [--start <yyyy-MM-dd>] [--end <yyyy-MM-dd>] [--platform <name>]"
-            case .invalidCredential:
-                "credential could not be read"
+                "usage: enmaas status [--json] [--start <yyyy-MM-dd>] [--end <yyyy-MM-dd>] [--platform <name>]\n" +
+                    "       enmaas login --confirm-origin <https-origin> [--migrate-legacy]"
             case .unsupportedPlatform:
                 "unsupported platform"
             }
@@ -540,6 +526,43 @@ enum CLI {
         let requests: Int64
         let totalTokens: Int64
         let refreshedAt: String
+
+        private enum CodingKeys: String, CodingKey {
+            case version
+            case state
+            case period
+            case dataThrough
+            case costBasis
+            case spendUSD
+            case requests
+            case totalTokens
+            case refreshedAt
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(version, forKey: .version)
+            try container.encode(state, forKey: .state)
+            try container.encode(period, forKey: .period)
+            if let dataThrough {
+                try container.encode(dataThrough, forKey: .dataThrough)
+            } else {
+                try container.encodeNil(forKey: .dataThrough)
+            }
+            if let costBasis {
+                try container.encode(costBasis, forKey: .costBasis)
+            } else {
+                try container.encodeNil(forKey: .costBasis)
+            }
+            if let spendUSD {
+                try container.encode(spendUSD, forKey: .spendUSD)
+            } else {
+                try container.encodeNil(forKey: .spendUSD)
+            }
+            try container.encode(requests, forKey: .requests)
+            try container.encode(totalTokens, forKey: .totalTokens)
+            try container.encode(refreshedAt, forKey: .refreshedAt)
+        }
     }
 
     private struct PeriodJSON: Encodable {

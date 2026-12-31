@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 #if canImport(WidgetKit)
 import WidgetKit
 #endif
@@ -22,19 +27,42 @@ public struct WidgetSnapshot: Equatable, Sendable, Codable {
 
     public struct Metrics: Equatable, Sendable, Codable {
         public let spendUSD: Decimal
+        public let costAvailable: Bool
         public let requests: Int64
         public let totalTokens: Int64
 
-        public init(spendUSD: Decimal, requests: Int64, totalTokens: Int64) {
+        public init(
+            spendUSD: Decimal,
+            requests: Int64,
+            totalTokens: Int64,
+            costAvailable: Bool = true
+        ) {
             self.spendUSD = spendUSD
             self.requests = requests
             self.totalTokens = totalTokens
+            self.costAvailable = costAvailable
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case spendUSD = "spendUSD"
+            case costAvailable = "costAvailable"
+            case requests
+            case totalTokens
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            spendUSD = try container.decode(Decimal.self, forKey: .spendUSD)
+            costAvailable = try container.decodeIfPresent(Bool.self, forKey: .costAvailable) ?? true
+            requests = try container.decode(Int64.self, forKey: .requests)
+            totalTokens = try container.decode(Int64.self, forKey: .totalTokens)
         }
     }
 
     public struct ModelShare: Equatable, Sendable, Codable {
         public let name: String
         public let spendUSD: Decimal
+        public let costAvailable: Bool
         public let requests: Int64
         public let totalTokens: Int64
         public let spendShare: Double
@@ -44,6 +72,7 @@ public struct WidgetSnapshot: Equatable, Sendable, Codable {
         public init(
             name: String,
             spendUSD: Decimal,
+            costAvailable: Bool = true,
             requests: Int64,
             totalTokens: Int64,
             spendShare: Double,
@@ -52,17 +81,42 @@ public struct WidgetSnapshot: Equatable, Sendable, Codable {
         ) {
             self.name = name
             self.spendUSD = spendUSD
+            self.costAvailable = costAvailable
             self.requests = requests
             self.totalTokens = totalTokens
             self.spendShare = spendShare
             self.requestShare = requestShare
             self.tokenShare = tokenShare
         }
+
+        private enum CodingKeys: String, CodingKey {
+            case name
+            case spendUSD
+            case costAvailable
+            case requests
+            case totalTokens
+            case spendShare
+            case requestShare
+            case tokenShare
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            name = try container.decode(String.self, forKey: .name)
+            spendUSD = try container.decode(Decimal.self, forKey: .spendUSD)
+            costAvailable = try container.decodeIfPresent(Bool.self, forKey: .costAvailable) ?? true
+            requests = try container.decode(Int64.self, forKey: .requests)
+            totalTokens = try container.decode(Int64.self, forKey: .totalTokens)
+            spendShare = try container.decode(Double.self, forKey: .spendShare)
+            requestShare = try container.decode(Double.self, forKey: .requestShare)
+            tokenShare = try container.decode(Double.self, forKey: .tokenShare)
+        }
     }
 
     public struct DailyPoint: Equatable, Sendable, Codable {
         public let day: Date
         public let spendUSD: Decimal
+        public let costAvailable: Bool
         public let requests: Int64
         public let totalTokens: Int64
         public let isPartial: Bool
@@ -72,13 +126,34 @@ public struct WidgetSnapshot: Equatable, Sendable, Codable {
             spendUSD: Decimal,
             requests: Int64,
             totalTokens: Int64,
-            isPartial: Bool
+            isPartial: Bool,
+            costAvailable: Bool = true
         ) {
             self.day = day
             self.spendUSD = spendUSD
             self.requests = requests
             self.totalTokens = totalTokens
             self.isPartial = isPartial
+            self.costAvailable = costAvailable
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case day
+            case spendUSD
+            case costAvailable
+            case requests
+            case totalTokens
+            case isPartial
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            day = try container.decode(Date.self, forKey: .day)
+            spendUSD = try container.decode(Decimal.self, forKey: .spendUSD)
+            costAvailable = try container.decodeIfPresent(Bool.self, forKey: .costAvailable) ?? true
+            requests = try container.decode(Int64.self, forKey: .requests)
+            totalTokens = try container.decode(Int64.self, forKey: .totalTokens)
+            isPartial = try container.decode(Bool.self, forKey: .isPartial)
         }
     }
 
@@ -91,8 +166,10 @@ public struct WidgetSnapshot: Equatable, Sendable, Codable {
     public let state: State
     public let staleReason: String?
 
+    public var costAvailable: Bool { metrics.costAvailable }
+
     public var isEmpty: Bool {
-        metrics.spendUSD == 0
+            metrics.spendUSD == .zero
             && metrics.requests == 0
             && metrics.totalTokens == 0
             && modelShares.isEmpty
@@ -126,6 +203,7 @@ public struct WidgetSnapshot: Equatable, Sendable, Codable {
     ) {
         let snapshot = overview.enmaasMTD
         let metrics = snapshot.metrics
+        let costAvailable = snapshot.report.canDisplayEstimatedUSD
         let totalSpend = metrics.estimatedSpendUSD
         let totalRequests = metrics.requests
         let totalTokens = metrics.totalTokens
@@ -146,6 +224,7 @@ public struct WidgetSnapshot: Equatable, Sendable, Codable {
                 ModelShare(
                     name: row.model,
                     spendUSD: row.metrics.estimatedSpendUSD,
+                    costAvailable: costAvailable,
                     requests: row.metrics.requests,
                     totalTokens: row.metrics.totalTokens,
                     spendShare: decimalShare(row.metrics.estimatedSpendUSD, of: totalSpend),
@@ -166,7 +245,8 @@ public struct WidgetSnapshot: Equatable, Sendable, Codable {
                 spendUSD: row.metrics.estimatedSpendUSD,
                 requests: row.metrics.requests,
                 totalTokens: row.metrics.totalTokens,
-                isPartial: row.partial
+                isPartial: row.partial,
+                costAvailable: costAvailable
             )
         }
         .sorted { $0.day < $1.day }
@@ -177,7 +257,8 @@ public struct WidgetSnapshot: Equatable, Sendable, Codable {
             metrics: Metrics(
                 spendUSD: metrics.estimatedSpendUSD,
                 requests: metrics.requests,
-                totalTokens: metrics.totalTokens
+                totalTokens: metrics.totalTokens,
+                costAvailable: costAvailable
             ),
             modelShares: modelShares,
             dailySeries: dailySeries,
@@ -188,10 +269,36 @@ public struct WidgetSnapshot: Equatable, Sendable, Codable {
     }
 }
 
+public struct WidgetSnapshotGeneration: Codable, Equatable, Sendable {
+    fileprivate let id: UUID
+}
+
+public enum WidgetSnapshotInvalidation: Equatable, Sendable {
+    case cleared(WidgetSnapshotGeneration)
+    case incomplete
+}
+
+public enum WidgetSnapshotStorageIssue: Error, Equatable, Sendable {
+    case cannotClear
+    case cannotWrite
+    case supersededGeneration
+
+    public var message: String {
+        switch self {
+        case .cannotClear: "Could not clear local widget data"
+        case .cannotWrite, .supersededGeneration: "Could not update local widget data"
+        }
+    }
+}
+
 public struct WidgetSnapshotStore: Sendable {
     public let fileURL: URL
     private let fallbackFileURLs: [URL]
-    private let onSuccessfulWrite: @Sendable () -> Void
+    private let reloadTimelines: @Sendable () -> Void
+    private let writerLockURL: URL
+    private static let snapshotLimit = 2 * 1024 * 1024
+
+    private var candidates: [URL] { [fileURL] + fallbackFileURLs }
 
     public init(
         fileURL: URL,
@@ -199,7 +306,8 @@ public struct WidgetSnapshotStore: Sendable {
     ) {
         self.fileURL = fileURL
         self.fallbackFileURLs = []
-        self.onSuccessfulWrite = onSuccessfulWrite
+        self.writerLockURL = fileURL.appendingPathExtension("lock")
+        self.reloadTimelines = onSuccessfulWrite
     }
 
     init(
@@ -211,7 +319,8 @@ public struct WidgetSnapshotStore: Sendable {
         self.fileURL = groupFileURL ?? widgetFileURL
         self.fallbackFileURLs = (groupFileURL == nil ? [] : [widgetFileURL])
             + (applicationSupportFileURL.map { [$0] } ?? [])
-        self.onSuccessfulWrite = onSuccessfulWrite
+        self.writerLockURL = (applicationSupportFileURL ?? widgetFileURL).appendingPathExtension("lock")
+        self.reloadTimelines = onSuccessfulWrite
     }
 
     public static let appGroupIdentifier = "group.com.akundu.enmaas-menubar.shared"
@@ -290,78 +399,171 @@ public struct WidgetSnapshotStore: Sendable {
 
     @discardableResult
     public func save(_ snapshot: WidgetSnapshot) throws -> URL {
+        try save(snapshot, generation: nil)
+    }
+
+    @discardableResult
+    public func save(_ snapshot: WidgetSnapshot, generation: WidgetSnapshotGeneration) throws -> URL {
+        try save(snapshot, generation: Optional(generation))
+    }
+
+    private func save(_ snapshot: WidgetSnapshot, generation: WidgetSnapshotGeneration?) throws -> URL {
+        let written: URL
+        do {
+            written = try OwnerOnlyFile.withExclusiveLock(at: writerLockURL) {
+                try publish(snapshot, generation: generation)
+            }
+        } catch let issue as WidgetSnapshotStorageIssue {
+            throw issue
+        } catch {
+            throw WidgetSnapshotStorageIssue.cannotWrite
+        }
+        reloadTimelines()
+        return written
+    }
+
+    private func publish(_ snapshot: WidgetSnapshot, generation: WidgetSnapshotGeneration?) throws -> URL {
+        let current = latestStoredMarker()
+        if let generation {
+            guard current?.generation == generation else { throw WidgetSnapshotStorageIssue.supersededGeneration }
+        } else if let current, current.publication == nil {
+            throw WidgetSnapshotStorageIssue.supersededGeneration
+        }
+        let publication = UUID()
+        let marker = Marker(
+            revision: Self.nextRevision(after: current?.revision),
+            generation: generation ?? current?.generation ?? WidgetSnapshotGeneration(id: UUID()),
+            publication: publication
+        )
+        let record = Record(publication: publication, snapshot: snapshot)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(snapshot)
+        let markerData = try encoder.encode(marker)
+        let data = try encoder.encode(record)
+        guard data.count <= Self.snapshotLimit else { throw WidgetSnapshotStorageIssue.cannotWrite }
 
-        let writtenURL = try write(data)
-        onSuccessfulWrite()
-        return writtenURL
-    }
-
-    private func write(_ data: Data) throws -> URL {
-        var destination = fileURL
-        for fallback in fallbackFileURLs {
+        for url in candidates {
             do {
-                try Self.write(data, to: destination)
-                return destination
-            } catch let error as CocoaError where Self.isUnavailable(error) {
-                destination = fallback
+                try OwnerOnlyFile.write(data, to: url)
+                try OwnerOnlyFile.write(markerData, to: Self.markerURL(for: url))
+                return url
+            } catch {
+                // Trying the next location keeps the previous publication valid
+                // only if its record still matches its marker.
+                continue
             }
         }
-        try Self.write(data, to: destination)
-        return destination
+        throw WidgetSnapshotStorageIssue.cannotWrite
     }
 
-    private static func isUnavailable(_ error: CocoaError) -> Bool {
-        let underlying = error.underlying as NSError?
-        if underlying?.domain == NSPOSIXErrorDomain,
-           underlying?.code == Int(POSIXErrorCode.ENOTDIR.rawValue) {
-            return true
+    /// Revoke prior publications before removing their payloads.
+    public func invalidate() -> WidgetSnapshotInvalidation {
+        let outcome = (try? OwnerOnlyFile.withExclusiveLock(at: writerLockURL, revokeSnapshots)) ?? .incomplete
+        reloadTimelines()
+        return outcome
+    }
+
+    private func revokeSnapshots() -> WidgetSnapshotInvalidation {
+        let generation = WidgetSnapshotGeneration(id: UUID())
+        let marker = Marker(
+            revision: Self.nextRevision(after: latestStoredMarker()?.revision),
+            generation: generation,
+            publication: nil
+        )
+        guard let data = try? JSONEncoder().encode(marker) else { return .incomplete }
+
+        var incomplete = false
+        var wroteRevocation = false
+        for url in candidates {
+            let markerURL = Self.markerURL(for: url)
+            do {
+                try OwnerOnlyFile.write(data, to: markerURL)
+                wroteRevocation = true
+            } catch {
+                // An absent location cannot expose a snapshot. A location we cannot
+                // inspect may contain one and must be reported as incomplete.
+                if !Self.isAbsent(url) || !Self.isAbsent(markerURL) {
+                    incomplete = true
+                    // A directory can deny replacement while its existing marker
+                    // is writable. An empty marker makes readers fail closed.
+                    try? OwnerOnlyFile.emptyExistingFile(markerURL)
+                }
+            }
         }
-        return [.fileWriteNoPermission, .fileNoSuchFile, .fileWriteFileExists, .fileWriteVolumeReadOnly]
-            .contains(error.code)
-    }
-
-    private static func write(_ data: Data, to fileURL: URL) throws {
-        let directory = fileURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(
-            at: directory,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-
-        try data.write(to: fileURL, options: .atomic)
-        try FileManager.default.setAttributes(
-            [.posixPermissions: 0o600],
-            ofItemAtPath: fileURL.path
-        )
+        for url in candidates {
+            do {
+                try OwnerOnlyFile.remove(url)
+            } catch {
+                if !Self.isAbsent(url) { incomplete = true }
+            }
+        }
+        return incomplete || !wroteRevocation ? .incomplete : .cleared(generation)
     }
 
     public func load() throws -> WidgetSnapshot? {
-        var source = fileURL
-        for fallback in fallbackFileURLs {
-            do {
-                if let snapshot = try Self.load(from: source) { return snapshot }
-            } catch let error as CocoaError where error.code == .fileReadNoPermission {
-                // A provisioned group can still be unavailable to the extension.
-            }
-            source = fallback
-        }
-        return try Self.load(from: source)
-    }
+        guard let (marker, url) = try latestReadableMarker(), let publication = marker.publication,
+              let data = try OwnerOnlyFile.read(url, limit: Self.snapshotLimit)
+        else { return nil }
 
-    private static func load(from url: URL) throws -> WidgetSnapshot? {
-        let data: Data
-        do {
-            data = try Data(contentsOf: url)
-        } catch let error as CocoaError where [.fileReadNoSuchFile, .fileNoSuchFile].contains(error.code) {
-            return nil
-        }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode(WidgetSnapshot.self, from: data)
+        let record = try decoder.decode(Record.self, from: data)
+        guard record.publication == publication,
+              let (current, currentURL) = try latestReadableMarker(), current == marker, currentURL == url
+        else { return nil }
+        return record.snapshot
+    }
+
+    private func latestReadableMarker() throws -> (Marker, URL)? {
+        var latest: (Marker, URL)?
+        for url in candidates {
+            if let marker = try Self.readMarker(for: url), marker.revision > (latest?.0.revision ?? 0) {
+                latest = (marker, url)
+            }
+        }
+        return latest
+    }
+
+    private func latestStoredMarker() -> Marker? {
+        candidates.compactMap { try? Self.readMarker(for: $0) }.max { $0.revision < $1.revision }
+    }
+
+    private static func readMarker(for url: URL) throws -> Marker? {
+        let markerURL = markerURL(for: url)
+        do {
+            guard let data = try OwnerOnlyFile.read(markerURL, limit: 4096) else { return nil }
+            let marker = try JSONDecoder().decode(Marker.self, from: data)
+            guard marker.version == 1 else { throw WidgetSnapshotStorageIssue.cannotWrite }
+            return marker
+        } catch {
+            if isAbsent(markerURL) { return nil }
+            throw error
+        }
+    }
+
+    private static func markerURL(for url: URL) -> URL {
+        url.appendingPathExtension("state")
+    }
+
+    private static func nextRevision(after prior: Int64?) -> Int64 {
+        max(Int64(Date().timeIntervalSince1970 * 1_000_000), min(prior ?? 0, Int64.max - 1) + 1)
+    }
+
+    private static func isAbsent(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) != 0 && (errno == ENOENT || errno == ENOTDIR)
+    }
+
+    private struct Marker: Codable, Equatable {
+        var version = 1
+        let revision: Int64
+        let generation: WidgetSnapshotGeneration
+        let publication: UUID?
+    }
+
+    private struct Record: Codable {
+        let publication: UUID
+        let snapshot: WidgetSnapshot
     }
 
     private static let reloadWidgetTimelines: @Sendable () -> Void = {

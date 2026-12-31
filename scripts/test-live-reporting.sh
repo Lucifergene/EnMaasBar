@@ -2,9 +2,9 @@
 set -euo pipefail
 umask 077
 
-# Reads the reporting key from ENMAAS_REPORTING_KEY_FILE,
-# defaulting to ~/.config/enmaas-menubar/reporting-key. Never touches Keychain.
-# Exits 2 when the key file is missing or empty.
+# Uses the bound record for ENMAAS_REPORTING_KEY_FILE, defaulting to
+# ~/.config/enmaas-menubar/reporting-key.bound. Never touches Keychain.
+# Exits 2 when the connection or file credential is unavailable.
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PROBE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/enmaas-live-smoke.XXXXXX")"

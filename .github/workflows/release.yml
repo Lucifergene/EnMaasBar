@@ -6,6 +6,7 @@ on:
       - 'v*'
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -24,6 +25,29 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/release-artifacts.sh validate-tag "$RELEASE_TAG"
+      - name: Require green CI for the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          commit_sha="$(git rev-parse HEAD)"
+          ci_runs="$(gh run list \
+            --commit "$commit_sha" \
+            --workflow CI \
+            --json workflowName,headSha,status,conclusion \
+            --limit 100)"
+          green_count="$(jq -r \
+            --arg commit_sha "$commit_sha" \
+            '[.[] | select(
+              .workflowName == "CI" and
+              .headSha == $commit_sha and
+              .status == "completed" and
+              .conclusion == "success"
+            )] | length' <<< "$ci_runs")"
+          if [[ "$green_count" -eq 0 ]]; then
+            printf 'No successful CI run found for tagged commit %s.\n' "$commit_sha" >&2
+            exit 1
+          fi
 
   macos-universal:
     needs: validate

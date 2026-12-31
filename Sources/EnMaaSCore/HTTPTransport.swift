@@ -26,6 +26,9 @@ public protocol HTTPTransport: Sendable {
 public enum HTTPTransportError: Error, Equatable, Sendable {
     case redirectRejected
     case invalidResponse
+    case tlsFailure
+    case transientNetwork
+    case networkUnavailable
 }
 
 public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
@@ -51,15 +54,38 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
         let (data, response): (Data, URLResponse)
         do {
             (data, response) = try await session.data(for: request)
-        } catch let error as URLError where error.code == .cancelled {
+        } catch let error as URLError {
             try Task.checkCancellation()
-            throw HTTPTransportError.redirectRejected
+            #if canImport(FoundationNetworking)
+            // FoundationNetworking in Swift 6.2 reports some libcurl TLS failures as .unknown.
+            if error.code == .unknown, let reason = error.errorUserInfo[NSLocalizedDescriptionKey] as? String {
+                let detail = reason.lowercased()
+                if detail.hasPrefix("ssl certificate problem:") ||
+                    detail.hasPrefix("ssl peer certificate") || detail.hasPrefix("ssl connect error") ||
+                    detail.hasPrefix("tls handshake") {
+                    throw HTTPTransportError.tlsFailure
+                }
+            }
+            #endif
+            switch error.code {
+            case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted,
+                 .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid,
+                 .clientCertificateRejected, .clientCertificateRequired, .appTransportSecurityRequiresSecureConnection:
+                throw HTTPTransportError.tlsFailure
+            case .timedOut, .networkConnectionLost, .cannotConnectToHost:
+                throw HTTPTransportError.transientNetwork
+            default:
+                throw HTTPTransportError.networkUnavailable
+            }
         }
 
         guard let httpURLResponse = response as? HTTPURLResponse else {
             throw HTTPTransportError.invalidResponse
         }
 
+        if (300..<400).contains(httpURLResponse.statusCode) {
+            throw HTTPTransportError.redirectRejected
+        }
         var headers: [String: String] = [:]
         for (key, value) in httpURLResponse.allHeaderFields {
             headers[String(describing: key)] = String(describing: value)
@@ -77,7 +103,8 @@ private final class RedirectRejector: NSObject, URLSessionTaskDelegate, @uncheck
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
-        willPerformHTTPRedirection newRequest: URLRequest,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
         completionHandler(nil)

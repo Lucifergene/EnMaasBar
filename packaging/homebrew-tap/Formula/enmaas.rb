@@ -1,11 +1,14 @@
+# The repository has not been published yet. Replace OWNER/REPO when the
 # GitHub repository is created; the bump script does this automatically.
 class Enmaas < Formula
   GITHUB_REPO = "Lucifergene/EnMaasBar".freeze
 
-  desc "Personal AI usage monitor CLI"
+  desc "Personal EnMaaS usage CLI"
   homepage "https://github.com/#{GITHUB_REPO}"
   version "0.0.0"
   license "Apache-2.0"
+
+  depends_on macos: :sonoma
 
   on_macos do
     if Hardware::CPU.arm?

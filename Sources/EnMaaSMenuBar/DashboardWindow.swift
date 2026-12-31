@@ -21,6 +21,10 @@ enum DashboardRangeChoice: String, CaseIterable, Identifiable {
     case today
     case last7Days
     case thisMonth
+    case last30Days
+    case last90Days
+    case last12Months
+    case maxWindow
     case custom
 
     var id: Self { self }
@@ -30,6 +34,10 @@ enum DashboardRangeChoice: String, CaseIterable, Identifiable {
         case .today: "Today"
         case .last7Days: "7d"
         case .thisMonth: "Month to date"
+        case .last30Days: "30d"
+        case .last90Days: "90d"
+        case .last12Months: "12mo"
+        case .maxWindow: "Max"
         case .custom: "Custom"
         }
     }
@@ -42,6 +50,14 @@ enum DashboardRangeChoice: String, CaseIterable, Identifiable {
             return UsageSelection.last7Days
         case .thisMonth:
             return UsageSelection.thisMonth
+        case .last30Days:
+            return UsageSelection.last30Days
+        case .last90Days:
+            return UsageSelection.last90Days
+        case .last12Months:
+            return UsageSelection.last12Months
+        case .maxWindow:
+            return UsageSelection.maxWindow
         case .custom:
             let start = min(customStart, customEnd)
             let end = max(customStart, customEnd)
@@ -61,10 +77,73 @@ enum DashboardRangeChoice: String, CaseIterable, Identifiable {
         case .thisMonth:
             .thisMonth
         case .last30Days, .last90Days, .last12Months, .maxWindow:
-            .custom
+            switch selection {
+            case .last30Days: .last30Days
+            case .last90Days: .last90Days
+            case .last12Months: .last12Months
+            case .maxWindow: .maxWindow
+            default: .custom
+            }
         case .custom:
             .custom
         }
+    }
+}
+
+extension UsageController {
+    var currentDashboardRangeChoice: DashboardRangeChoice {
+        DashboardRangeChoice.initial(from: selection)
+    }
+
+    var dashboardRangeChoiceBinding: Binding<DashboardRangeChoice> {
+        Binding(
+            get: { [weak self] in
+                self?.currentDashboardRangeChoice ?? .thisMonth
+            },
+            set: { [weak self] choice in
+                guard let self,
+                      let window = self.currentCustomWindow else { return }
+                self.selection = choice.usageSelection(
+                    customStart: window.start,
+                    customEnd: window.end
+                )
+            }
+        )
+    }
+
+    var currentCustomWindow: UsageWindow? {
+        if case .custom(let window) = selection {
+            return window
+        }
+        return try? selection.window(now: Date())
+    }
+
+    var customStartBinding: Binding<Date> {
+        Binding(
+            get: { [weak self] in
+                self?.currentCustomWindow?.start ?? Date()
+            },
+            set: { [weak self] start in
+                guard let self,
+                      let end = self.currentCustomWindow?.end ?? self.currentCustomWindow?.start,
+                      let window = try? UsageWindow(start: start, end: end, now: Date()) else { return }
+                self.selection = .custom(window)
+            }
+        )
+    }
+
+    var customEndBinding: Binding<Date> {
+        Binding(
+            get: { [weak self] in
+                self?.currentCustomWindow?.end ?? Date()
+            },
+            set: { [weak self] end in
+                guard let self,
+                      let start = self.currentCustomWindow?.start ?? self.currentCustomWindow?.end,
+                      let window = try? UsageWindow(start: start, end: end, now: Date()) else { return }
+                self.selection = .custom(window)
+            }
+        )
     }
 }
 
@@ -130,34 +209,54 @@ struct DashboardWindowModel {
     let selection: UsageSelection
     let state: UsageControllerState
     let isSynthetic: Bool
-    let refreshedAt: Date
+    let refreshedAt: Date?
+    let selectedResult: UsageResult
 
     init(
         snapshot: UsageSnapshot?,
         overview: PersonalOverview?,
         selection: UsageSelection,
         state: UsageControllerState,
-        isSynthetic: Bool
+        isSynthetic: Bool,
+        refreshedAt: Date? = nil,
+        selectedResult: UsageResult? = nil
     ) {
         self.snapshot = snapshot
         self.overview = overview
         self.selection = selection
         self.state = state
         self.isSynthetic = isSynthetic
-        self.refreshedAt = overview?.refreshedAt ?? snapshot?.refreshedAt ?? Date()
+        self.refreshedAt = refreshedAt
+            ?? overview?.refreshedAt
+            ?? snapshot?.refreshedAt
+        self.selectedResult = selectedResult
+            ?? snapshot.map { UsageResult(status: .ready, snapshot: $0) }
+            ?? UsageResult(status: .loading)
     }
 
     var selectedPeriodText: String {
-        formatPeriodHeading(for: selection, now: refreshedAt)
+        formatPeriodHeading(for: selection, now: refreshedAt ?? Date())
     }
 
     var dataThroughValue: String {
-        snapshot?.source.completeThrough
-            ?? overview?.enmaasMTD.source.completeThrough
-            ?? "unavailable"
+        selectedResult.dataThrough ?? "unavailable"
+    }
+
+    var selectedStatusLabel: String {
+        let period = formatPeriodHeading(for: selection, now: refreshedAt ?? Date())
+        if case .failed(let reason) = selectedResult.status {
+            return "Selected: \(period) — \(reason) · data through \(dataThroughValue)"
+        }
+        return "Selected: \(period) · data through \(dataThroughValue)"
+    }
+
+    var mtdStatusLabel: String {
+        let dataThrough = overview?.enmaasMTD.source.completeThrough ?? "unavailable"
+        return "MTD · data through \(dataThrough)"
     }
 
     var refreshedText: String {
+        guard let refreshedAt else { return "unavailable" }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(identifier: "UTC")
@@ -196,8 +295,10 @@ struct DashboardWindowModel {
         return [
             DashboardKpiCard(
                 title: "EST. SPEND",
-                value: formatCompactUSD(metrics.estimatedSpendUSD),
-                sublabel: "EnMaaS · not billed",
+                value: overview?.enmaasMTD.report.canDisplayEstimatedUSD == true
+                    ? formatCompactUSD(metrics.estimatedSpendUSD)
+                    : "Unavailable",
+                sublabel: "MTD · not billed",
                 accent: Color(red: 1.0, green: 0.70, blue: 0.18)
             ),
             DashboardKpiCard(
@@ -217,6 +318,9 @@ struct DashboardWindowModel {
 
     func donutSlices(for metric: DashboardDonutMetric) -> [DonutSlice] {
         guard let snapshot else { return [] }
+        if metric == .cost, !snapshot.report.canDisplayEstimatedUSD {
+            return []
+        }
         let rows = snapshot.modelRows
         guard !rows.isEmpty else { return [] }
 
@@ -266,6 +370,9 @@ struct DashboardWindowModel {
     }
 
     func donutTotalText(for metric: DashboardDonutMetric) -> String {
+        if metric == .cost, let snapshot, !snapshot.report.canDisplayEstimatedUSD {
+            return "Unavailable"
+        }
         let total = donutTotal(for: metric)
         guard total > 0 else { return "No data" }
         return metric.format(total)
@@ -312,7 +419,7 @@ struct DashboardWindowModel {
             snapshot: snapshot,
             selection: selection,
             catalog: overview?.catalog ?? [],
-            now: refreshedAt
+            now: refreshedAt ?? Date()
         )
     }
 
@@ -324,6 +431,7 @@ struct DashboardWindowModel {
 
     var monthOverMonthDelta: MonthOverMonthDelta {
         guard let monthOverMonth = overview?.monthOverMonth,
+              overview?.enmaasMTD.report.canDisplayEstimatedUSD == true,
               let delta = monthOverMonth.deltaUSD else {
             return MonthOverMonthDelta(text: "MoM unavailable", direction: .unavailable)
         }
@@ -407,23 +515,19 @@ struct DashboardWindow: View {
         self.isSynthetic = isSynthetic
 
         _stateModel = StateObject(
-            wrappedValue: DashboardWindowStateModel(
-                initialSelection: controller.selection
-            )
+            wrappedValue: DashboardWindowStateModel()
         )
     }
 
     var body: some View {
-        let modelSelection = stateModel.rangeChoice.usageSelection(
-            customStart: stateModel.customStart,
-            customEnd: stateModel.customEnd
-        )
         let model = DashboardWindowModel(
             snapshot: controller.snapshot,
             overview: controller.overview,
-            selection: modelSelection,
+            selection: controller.selection,
             state: controller.state,
-            isSynthetic: isSynthetic
+            isSynthetic: isSynthetic,
+            refreshedAt: controller.lastSuccessfulRefreshAt,
+            selectedResult: controller.selectedResult
         )
 
         return ScrollView {
@@ -446,20 +550,7 @@ struct DashboardWindow: View {
         .background(Color(red: 0.04, green: 0.06, blue: 0.09))
         .preferredColorScheme(.dark)
         .task {
-            controller.selection = modelSelection
-            await controller.refresh()
-        }
-        .onChange(of: stateModel.rangeChoice) { _, newValue in
-            controller.selection = newValue.usageSelection(
-                customStart: stateModel.customStart,
-                customEnd: stateModel.customEnd
-            )
-        }
-        .onChange(of: stateModel.customStart) { _, newValue in
-            updateCustomRange(start: newValue, end: stateModel.customEnd)
-        }
-        .onChange(of: stateModel.customEnd) { _, newValue in
-            updateCustomRange(start: stateModel.customStart, end: newValue)
+            await controller.refreshIfDue(now: Date())
         }
     }
 
@@ -475,6 +566,12 @@ struct DashboardWindow: View {
                     Text("\(model.selectedPeriodText) · data through \(model.dataThroughValue)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    Text(model.selectedStatusLabel)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(model.mtdStatusLabel)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     Text(model.statusText)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -482,7 +579,7 @@ struct DashboardWindow: View {
 
                 Spacer()
 
-                Picker("Period", selection: $stateModel.rangeChoice) {
+                Picker("Period", selection: controller.dashboardRangeChoiceBinding) {
                     ForEach(model.rangeChoices) { choice in
                         Text(choice.title).tag(choice)
                     }
@@ -491,17 +588,17 @@ struct DashboardWindow: View {
                 .accessibilityLabel("Selected period")
             }
 
-            if stateModel.rangeChoice == .custom {
+            if controller.currentDashboardRangeChoice == .custom {
                 HStack {
                     DatePicker(
                         "Start",
-                        selection: $stateModel.customStart,
+                        selection: controller.customStartBinding,
                         in: ...Date(),
                         displayedComponents: .date
                     )
                     DatePicker(
                         "End",
-                        selection: $stateModel.customEnd,
+                        selection: controller.customEndBinding,
                         in: ...Date(),
                         displayedComponents: .date
                     )
@@ -658,40 +755,15 @@ struct DashboardWindow: View {
         .buttonStyle(.link)
     }
 
-    private func updateCustomRange(start: Date, end: Date) {
-        let sortedStart = min(start, end)
-        let sortedEnd = max(start, end)
-        stateModel.customStart = sortedStart
-        stateModel.customEnd = sortedEnd
-
-        if stateModel.rangeChoice == .custom,
-           let window = try? UsageWindow(start: sortedStart, end: sortedEnd, now: Date()) {
-            controller.selection = .custom(window)
-        }
-    }
 }
 
 final class DashboardWindowStateModel: ObservableObject {
-    @Published var rangeChoice: DashboardRangeChoice
-    @Published var customStart: Date
-    @Published var customEnd: Date
     @Published var donutMetric: DashboardDonutMetric = .cost
     @Published var deepDiveChartMetric: DeepDiveChartMetric = .dollars
     @Published var modelSortKey: DeepDiveModelSortKey = .spend
     @Published var modelSortAscending = false
     @Published var expandedModelIDs: Set<String> = []
 
-    init(initialSelection: UsageSelection) {
-        rangeChoice = DashboardRangeChoice.initial(from: initialSelection)
-
-        if let window = try? initialSelection.window(now: Date()) {
-            customStart = window.start
-            customEnd = window.end
-        } else {
-            customStart = Date()
-            customEnd = Date()
-        }
-    }
 }
 
 private struct KpiCardView: View {

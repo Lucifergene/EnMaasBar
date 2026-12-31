@@ -12,7 +12,7 @@ QString stateMessage(SummaryState state, const QString &rawState)
     case SummaryState::Error:
         return QStringLiteral("Error: %1").arg(rawState);
     case SummaryState::NeedsSetup:
-        return QStringLiteral("Credentials needed. Run: enmaas login");
+        return QStringLiteral("Credentials needed. Run: enmaas login --confirm-origin <https-origin>");
     case SummaryState::Loading:
         return QStringLiteral("Refreshing");
     }

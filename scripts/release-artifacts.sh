@@ -76,6 +76,15 @@ case "$action" in
       # Exit 3 is a policy rejection, expected with ad-hoc signing.
       [[ "$status" == 0 || "$status" == 3 ]]
     ) > "$assessment" 2>&1
+    build_version="$(/usr/libexec/PlistBuddy -c 'Print :EnMaaSBuildVersion' \
+      "$ROOT/dist/EnMaaSMenuBar.app/Contents/Info.plist")"
+    source_revision="$(/usr/libexec/PlistBuddy -c 'Print :EnMaaSSourceRevision' \
+      "$ROOT/dist/EnMaaSMenuBar.app/Contents/Info.plist")"
+    toolchain="$(/usr/libexec/PlistBuddy -c 'Print :EnMaaSToolchain' \
+      "$ROOT/dist/EnMaaSMenuBar.app/Contents/Info.plist")"
+    printf 'Build version: %s\n' "$build_version" >> "$assessment"
+    printf 'Source revision: %s\n' "$source_revision" >> "$assessment"
+    printf 'Toolchain: %s\n' "$toolchain" >> "$assessment"
     cat "$assessment"
     ;;
   linux-deb)
@@ -139,15 +148,15 @@ case "$action" in
     sums="$(checksums "$assets")"
     printf '%s\n' "$sums" > "$assets/SHA256SUMS"
     cat > "$notes" <<EOF
-# EnMaaS $tag
+# EnMaasBar $tag
 
-EnMaaS displays cost estimates. Use your invoices for billed amounts, and review
+EnMaasBar displays EnMaaS cost estimates. Use your invoices for billed amounts, and review
 the reporting period, data-through date, and cost basis when comparing usage.
 
 ## macOS
 
 The universal app and embedded widget passed \`codesign --verify --deep --strict\`.
-Gatekeeper assessment (\`spctl -a -vv\`):
+Gatekeeper assessment and build provenance:
 
 \`\`\`text
 $(cat "$assessment")

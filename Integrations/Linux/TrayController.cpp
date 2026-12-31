@@ -40,7 +40,7 @@ TrayController::TrayController(
     trayIcon_.setContextMenu(&menu_);
     trayIcon_.setIcon(iconForState(SummaryState::Loading));
     trayIcon_.setToolTip(
-        QStringLiteral("EnMaaS — refreshing MTD spend; data through pending"));
+        QStringLiteral("EnMaaS Companion — refreshing MTD spend; data through pending"));
 
     connect(showAction_, &QAction::triggered, &window_, &QWidget::showNormal);
     connect(
@@ -91,19 +91,19 @@ QIcon TrayController::iconForState(SummaryState state) const
 QString TrayController::tooltipForSnapshot(const StatusSnapshot &snapshot) const
 {
     if (snapshot.state == SummaryState::NeedsSetup) {
-        return QStringLiteral("EnMaaS — credentials setup required; run enmaas login");
+        return QStringLiteral("EnMaaS Companion — credentials setup required; run enmaas login --confirm-origin <https-origin>");
     }
     if (snapshot.state == SummaryState::Error) {
-        return QStringLiteral("EnMaaS — error; next poll scheduled");
+        return QStringLiteral("EnMaaS Companion — error; next poll scheduled");
     }
     if (snapshot.records.isEmpty()) {
-        return QStringLiteral("EnMaaS — no data yet");
+        return QStringLiteral("EnMaaS Companion — no data yet");
     }
 
     const auto &primary = snapshot.records.at(0);
     const QString statePrefix = snapshot.state == SummaryState::Ok
         ? QStringLiteral("")
         : QStringLiteral(" (stale)");
-    return QStringLiteral("EnMaaS — MTD spend %1%2; data through %3")
+    return QStringLiteral("EnMaaS Companion — MTD spend %1%2; data through %3")
         .arg(StatusParser::spendText(primary), statePrefix, primary.dataThrough);
 }

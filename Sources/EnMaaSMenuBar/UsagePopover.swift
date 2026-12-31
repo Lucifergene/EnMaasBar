@@ -80,8 +80,31 @@ struct PopoverSummaryModel {
     let selection: UsageSelection
     let controllerState: UsageControllerState
     let lastError: String?
-    let refreshedAt: Date
+    let refreshedAt: Date?
     let isSynthetic: Bool
+    let selectedResult: UsageResult
+
+    init(
+        snapshot: UsageSnapshot?,
+        overview: PersonalOverview?,
+        selection: UsageSelection,
+        controllerState: UsageControllerState,
+        lastError: String?,
+        refreshedAt: Date?,
+        isSynthetic: Bool,
+        selectedResult: UsageResult? = nil
+    ) {
+        self.snapshot = snapshot
+        self.overview = overview
+        self.selection = selection
+        self.controllerState = controllerState
+        self.lastError = lastError
+        self.refreshedAt = refreshedAt
+        self.isSynthetic = isSynthetic
+        self.selectedResult = selectedResult
+            ?? snapshot.map { UsageResult(status: .ready, snapshot: $0) }
+            ?? UsageResult(status: .loading)
+    }
 
     var state: PopoverState {
         switch controllerState {
@@ -120,16 +143,28 @@ struct PopoverSummaryModel {
     }
 
     var headingSubtitle: String {
-        "\(formatPeriodHeading(for: selection, now: refreshedAt)) · data through \(dataThroughText)"
+        "\(formatPeriodHeading(for: selection, now: refreshedAt ?? Date())) · data through \(dataThroughText)"
     }
 
     var dataThroughText: String {
-        snapshot?.source.completeThrough
-            ?? overview?.enmaasMTD.source.completeThrough
-            ?? "unavailable"
+        selectedResult.dataThrough ?? "unavailable"
+    }
+
+    var selectedStatusLabel: String {
+        let period = formatPeriodHeading(for: selection, now: refreshedAt ?? Date())
+        if case .failed(let reason) = selectedResult.status {
+            return "Selected: \(period) — \(reason) · data through \(dataThroughText)"
+        }
+        return "Selected: \(period) · data through \(dataThroughText)"
+    }
+
+    var mtdStatusLabel: String {
+        let dataThrough = overview?.enmaasMTD.source.completeThrough ?? "unavailable"
+        return "MTD · data through \(dataThrough)"
     }
 
     var refreshedText: String {
+        guard let refreshedAt else { return "unavailable" }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(identifier: "UTC")
@@ -186,8 +221,10 @@ struct PopoverSummaryModel {
         return [
             PopoverKpiCard(
                 title: "EST. SPEND",
-                value: formatCompactUSD(metrics.estimatedSpendUSD),
-                sublabel: "EnMaaS · not billed",
+                value: overview?.enmaasMTD.report.canDisplayEstimatedUSD == true
+                    ? formatCompactUSD(metrics.estimatedSpendUSD)
+                    : "Unavailable",
+                sublabel: "MTD · not billed",
                 accent: Color(red: 1.0, green: 0.70, blue: 0.18)
             ),
             PopoverKpiCard(
@@ -207,6 +244,9 @@ struct PopoverSummaryModel {
 
     func donutSlices(for metric: DashboardDonutMetric) -> [DonutSlice] {
         guard let snapshot else { return [] }
+        if metric == .cost, !snapshot.report.canDisplayEstimatedUSD {
+            return []
+        }
         return makeDonutSlices(rows: snapshot.modelRows, metric: metric)
     }
 
@@ -215,6 +255,9 @@ struct PopoverSummaryModel {
     }
 
     func donutTotalText(for metric: DashboardDonutMetric) -> String {
+        if metric == .cost, let snapshot, !snapshot.report.canDisplayEstimatedUSD {
+            return "Unavailable"
+        }
         let total = donutTotal(for: metric)
         guard total > 0 else { return "No data" }
         return metric.format(total)
@@ -227,11 +270,17 @@ struct PopoverSummaryModel {
     }
 
     func dailyTrend(for metric: PopoverTrendMetric) -> PopoverDailyTrend {
-        PopoverDailyTrend(
+        var rows = snapshot?.dailyRows ?? []
+        if metric == .dollars,
+           let snapshot,
+           !snapshot.report.canDisplayEstimatedUSD {
+            rows = []
+        }
+        return PopoverDailyTrend(
             title: "Daily usage",
             metricTitle: metric.title,
-            periodText: formatRangeLabel(for: selection, now: refreshedAt),
-            rows: snapshot?.dailyRows ?? []
+            periodText: formatRangeLabel(for: selection, now: refreshedAt ?? Date()),
+            rows: rows
         )
     }
 
@@ -268,13 +317,15 @@ struct PopoverSummaryModel {
 struct UsagePopover: View {
     @ObservedObject var controller: UsageController
     @StateObject private var model: UsagePopoverModel
+    @ObservedObject private var connectionModel: ConnectionModel
     private let isSynthetic: Bool
     @Environment(\.openWindow) private var openWindow
 
     init(controller: UsageController, isSynthetic: Bool) {
         self.controller = controller
+        self.connectionModel = controller.connectionModel
         _model = StateObject(
-            wrappedValue: UsagePopoverModel(initialSelection: controller.selection)
+            wrappedValue: UsagePopoverModel()
         )
         self.isSynthetic = isSynthetic
     }
@@ -286,8 +337,9 @@ struct UsagePopover: View {
             selection: controller.selection,
             controllerState: controller.state,
             lastError: controller.lastError,
-            refreshedAt: controller.snapshot?.refreshedAt ?? controller.overview?.refreshedAt ?? Date(),
-            isSynthetic: isSynthetic
+            refreshedAt: controller.lastSuccessfulRefreshAt,
+            isSynthetic: isSynthetic,
+            selectedResult: controller.selectedResult
         )
 
         return ScrollView {
@@ -316,18 +368,6 @@ struct UsagePopover: View {
         .task {
             await controller.refreshIfDue(now: Date())
         }
-        .onChange(of: model.rangeChoice) { _, choice in
-            controller.selection = choice.usageSelection(
-                customStart: model.customStart,
-                customEnd: model.customEnd
-            )
-        }
-        .onChange(of: model.customStart) { _, newValue in
-            updateCustomRange(start: newValue, end: model.customEnd)
-        }
-        .onChange(of: model.customEnd) { _, newValue in
-            updateCustomRange(start: model.customStart, end: newValue)
-        }
     }
 
     private func header(_ summary: PopoverSummaryModel) -> some View {
@@ -342,12 +382,18 @@ struct UsagePopover: View {
                     Text(summary.headingSubtitle)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                    Text(summary.selectedStatusLabel)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text(summary.mtdStatusLabel)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
 
                 Spacer()
 
-                Picker("Period", selection: $model.rangeChoice) {
-                    ForEach(RangeChoice.allCases) { choice in
+                Picker("Period", selection: controller.dashboardRangeChoiceBinding) {
+                    ForEach(DashboardRangeChoice.allCases) { choice in
                         Text(choice.title).tag(choice)
                     }
                 }
@@ -355,17 +401,17 @@ struct UsagePopover: View {
                 .accessibilityLabel("Selected period")
             }
 
-            if model.rangeChoice == .custom {
+            if controller.currentDashboardRangeChoice == .custom {
                 HStack {
                     DatePicker(
                         "Start",
-                        selection: $model.customStart,
+                        selection: controller.customStartBinding,
                         in: ...Date(),
                         displayedComponents: .date
                     )
                     DatePicker(
                         "End",
-                        selection: $model.customEnd,
+                        selection: controller.customEndBinding,
                         in: ...Date(),
                         displayedComponents: .date
                     )
@@ -510,11 +556,17 @@ struct UsagePopover: View {
             }
             .disabled(!summary.isRefreshEnabled)
 
-            Button("Open Window") {
-                let opener = DashboardWindowOpener { windowID in
-                    openWindow(id: windowID)
+            if !isSynthetic, !connectionModel.status.allowsRefresh {
+                Button(connectionModel.setupActionTitle) {
+                    OnboardingWindow.open(using: openWindow)
                 }
-                summary.openWindow(using: opener)
+            } else {
+                Button("Open Window") {
+                    let opener = DashboardWindowOpener { windowID in
+                        openWindow(id: windowID)
+                    }
+                    summary.openWindow(using: opener)
+                }
             }
 
             SettingsLink {
@@ -526,18 +578,6 @@ struct UsagePopover: View {
             }
         }
         .buttonStyle(.link)
-    }
-
-    private func updateCustomRange(start: Date, end: Date) {
-        let sortedStart = min(start, end)
-        let sortedEnd = max(start, end)
-        model.customStart = sortedStart
-        model.customEnd = sortedEnd
-
-        if model.rangeChoice == .custom,
-           let window = try? UsageWindow(start: sortedStart, end: sortedEnd, now: Date()) {
-            controller.selection = .custom(window)
-        }
     }
 
     private func stateSymbol(for state: PopoverState) -> String {
@@ -635,76 +675,7 @@ private struct PopoverSectionCard<Content: View>: View {
     }
 }
 
-private enum RangeChoice: Hashable, CaseIterable, Identifiable {
-    case today
-    case thisMonth
-    case last7Days
-    case last30Days
-    case last90Days
-    case last12Months
-    case maxWindow
-    case custom
-
-    var id: Self { self }
-
-    var title: String {
-        switch self {
-        case .today: return "Today"
-        case .thisMonth: return "Month to date"
-        case .last7Days: return "Last 7 Days"
-        case .last30Days: return "Last 30 Days"
-        case .last90Days: return "Last 90 Days"
-        case .last12Months: return "Last 12 Months"
-        case .maxWindow: return "Max Window"
-        case .custom: return "Custom Date Range"
-        }
-    }
-
-    func usageSelection(customStart: Date, customEnd: Date) -> UsageSelection {
-        switch self {
-        case .today: return .today
-        case .thisMonth: return .thisMonth
-        case .last7Days: return .last7Days
-        case .last30Days: return .last30Days
-        case .last90Days: return .last90Days
-        case .last12Months: return .last12Months
-        case .maxWindow: return .maxWindow
-        case .custom:
-            let start = min(customStart, customEnd)
-            let end = max(customStart, customEnd)
-            if let window = try? UsageWindow(start: start, end: end, now: Date()) {
-                return .custom(window)
-            }
-            return .today
-        }
-    }
-}
-
 private final class UsagePopoverModel: ObservableObject {
-    @Published var rangeChoice: RangeChoice
-    @Published var customStart = Date()
-    @Published var customEnd = Date()
     @Published var donutMetric: DashboardDonutMetric = .cost
     @Published var trendMetric: PopoverTrendMetric = .dollars
-
-    init(initialSelection: UsageSelection) {
-        switch initialSelection {
-        case .today:
-            rangeChoice = .today
-        case .thisMonth:
-            rangeChoice = .thisMonth
-        case .last7Days:
-            rangeChoice = .last7Days
-        case .last30Days:
-            rangeChoice = .last30Days
-        case .last90Days:
-            rangeChoice = .last90Days
-        case .last12Months:
-            rangeChoice = .last12Months
-        case .maxWindow:
-            rangeChoice = .maxWindow
-        case .custom:
-            rangeChoice = .custom
-        }
-    }
 }

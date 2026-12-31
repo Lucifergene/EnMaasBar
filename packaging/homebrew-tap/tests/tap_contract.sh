@@ -38,7 +38,34 @@ ruby -c "$cask_file" >/dev/null
 ruby -c "$formula_file" >/dev/null
 bash -n "$bump_script"
 
-grep -q '^GITHUB_REPO = "Lucifergene/EnMaasBar"\.freeze$' "$cask_file"
+load_homebrew_cask() {
+  brew ruby -e 'require "cask"
+    cask = Cask::CaskLoader.from_path(ARGV.fetch(0))
+    puts cask.token
+    puts cask.name.first
+    puts cask.desc
+    puts cask.depends_on.macos.version.to_s' "$1"
+}
+
+load_homebrew_formula() {
+  brew ruby -e 'require "formula"
+    formula = Formulary.from_path(ARGV.fetch(0))
+    puts formula.name
+    puts formula.desc
+    puts formula.license
+    macos_requirement = formula.requirements.find { |requirement| requirement.name == "macos" }
+    puts macos_requirement&.version.to_s' "$1"
+}
+
+expected_cask_metadata=$'enmaas-menubar\nEnMaasBar\nPersonal EnMaaS usage and budget monitor\n14'
+[[ "$(load_homebrew_cask "$cask_file")" == "$expected_cask_metadata" ]] ||
+  fail "Homebrew cask template metadata is incorrect or unloadable"
+
+expected_formula_metadata=$'enmaas\nPersonal EnMaaS usage CLI\nApache-2.0\n14'
+[[ "$(load_homebrew_formula "$formula_file")" == "$expected_formula_metadata" ]] ||
+  fail "Homebrew formula template metadata is incorrect or unloadable"
+
+grep -q '^github_repo = "Lucifergene/EnMaasBar"$' "$cask_file"
 grep -q '^[[:space:]]*GITHUB_REPO = "Lucifergene/EnMaasBar"\.freeze$' "$formula_file"
 grep -q ':no_check' "$cask_file" && fail "Cask uses forbidden :no_check"
 grep -q ':no_check' "$formula_file" && fail "Formula uses forbidden :no_check"
@@ -92,13 +119,42 @@ run_bump() {
     --skip-audit
 }
 
+partial_tap=$(mktemp -d "$repo_root/.build/tap-contract/partial.XXXXXX")
+mkdir -p "$partial_tap/Casks" "$partial_tap/Formula"
+cp "$cask_file" "$partial_tap/Casks/enmaas-menubar.rb"
+cp "$formula_file" "$partial_tap/Formula/enmaas.rb"
+perl -0pi -e 's/(  homepage "[^\n]*"\n)/$1\n  license "Apache-2.0"\n/' \
+  "$partial_tap/Casks/enmaas-menubar.rb"
+grep -q '^  license "Apache-2\.0"$' "$partial_tap/Casks/enmaas-menubar.rb" ||
+  fail "Could not create broken cask fixture"
+cp "$partial_tap/Casks/enmaas-menubar.rb" "$partial_tap/cask.before"
+cp "$partial_tap/Formula/enmaas.rb" "$partial_tap/formula.before"
+set +e
+partial_output=$("$bump_script" \
+  --tag "$tag" \
+  --repo example/enmaas \
+  --manifest-dir "$fixture" \
+  --tap-dir "$partial_tap" \
+  --skip-audit 2>&1)
+partial_status=$?
+set -e
+[[ "$partial_status" -ne 0 ]] ||
+  fail "Bump script accepted an unloadable target cask"
+printf '%s\n' "$partial_output" >&2
+grep -q "undefined method 'license'" <<< "$partial_output" ||
+  fail "Bump script did not report the loader failure"
+cmp -s "$partial_tap/cask.before" "$partial_tap/Casks/enmaas-menubar.rb" ||
+  fail "Bump script partially edited the cask before loader failure"
+cmp -s "$partial_tap/formula.before" "$partial_tap/Formula/enmaas.rb" ||
+  fail "Bump script partially edited the formula before loader failure"
+
 run_bump "$tag" >/dev/null
 
 updated_cask=$tap_copy/Casks/enmaas-menubar.rb
 updated_formula=$tap_copy/Formula/enmaas.rb
 grep -q '^[[:space:]]*version "0\.1\.0"$' "$updated_cask"
 grep -q '^[[:space:]]*version "0\.1\.0"$' "$updated_formula"
-grep -q '^GITHUB_REPO = "example/enmaas"\.freeze$' "$updated_cask"
+grep -q '^github_repo = "example/enmaas"$' "$updated_cask"
 grep -q '^[[:space:]]*GITHUB_REPO = "example/enmaas"\.freeze$' "$updated_formula"
 
 zip_sha=$(awk '$2 == "EnMaaSMenuBar-v0.1.0-macos-universal.zip" { print $1 }' "$fixture/SHA256SUMS")

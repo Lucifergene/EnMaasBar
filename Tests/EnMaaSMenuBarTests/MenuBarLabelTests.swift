@@ -22,7 +22,10 @@ private func utcDate(
 private func makeOverview(
     spend: String = "592.63",
     totalTokens: Int64 = 3_800_000_000,
-    platformState: PlatformDataState = .ready
+    platformState: PlatformDataState = .ready,
+    costBasis: String = "estimate",
+    reportingMode: String = "informational",
+    includedInOverallTotals: Bool = false
 ) throws -> PersonalOverview {
     let now = utcDate(2026, 12, 31, hour: 12)
     let window = try UsageSelection.thisMonth.window(now: now)
@@ -42,9 +45,9 @@ private func makeOverview(
         completeThrough: "2026-12-31",
         partialDayAsOf: nil,
         lastSuccessfulSync: now,
-        reportingMode: "informational",
-        costBasis: "estimate",
-        includedInOverallTotals: false
+        reportingMode: reportingMode,
+        costBasis: costBasis,
+        includedInOverallTotals: includedInOverallTotals
     )
     let report = PersonalUsageResponse(metrics: metrics, source: source)
     let snapshot = UsageSnapshot(
@@ -78,6 +81,26 @@ private func makeOverview(
 }
 
 struct MenuBarLabelTests {
+    @Test func unexpectedCostBasisShowsUnavailableWithoutHidingCounts() throws {
+        let overview = try makeOverview(
+            spend: "8.90",
+            totalTokens: 4,
+            costBasis: "charge",
+            reportingMode: "billed",
+            includedInOverallTotals: true
+        )
+
+        let spendLabel = menuBarLabel(overview: overview, state: .ready(overview))
+        let tokenLabel = menuBarLabel(
+            overview: overview,
+            state: .ready(overview),
+            metric: .compactTokens
+        )
+
+        #expect(spendLabel == .fresh("Unavailable"))
+        #expect(tokenLabel == .fresh("4 tok"))
+    }
+
     @Test func testDefaultMetricIsEnmaasMTDSpend() throws {
         let overview = try makeOverview()
 

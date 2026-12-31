@@ -41,7 +41,10 @@ private func makeMetrics(
 
 private func makeSource(
     completeThrough: String,
-    refreshedAt: Date
+    refreshedAt: Date,
+    costBasis: String = "estimate",
+    reportingMode: String = "informational",
+    includedInOverallTotals: Bool = false
 ) -> UsageSourceMetadata {
     UsageSourceMetadata(
         status: .ready,
@@ -49,9 +52,9 @@ private func makeSource(
         completeThrough: completeThrough,
         partialDayAsOf: nil,
         lastSuccessfulSync: refreshedAt,
-        reportingMode: "informational",
-        costBasis: "estimate",
-        includedInOverallTotals: false
+        reportingMode: reportingMode,
+        costBasis: costBasis,
+        includedInOverallTotals: includedInOverallTotals
     )
 }
 
@@ -62,6 +65,9 @@ private func makeSnapshot(
     spend: String = "10.00",
     completeThrough: String = "2026-12-30",
     refreshedAt: Date,
+    costBasis: String = "estimate",
+    reportingMode: String = "informational",
+    includedInOverallTotals: Bool = false,
     modelRows: [ModelUsageRow] = []
 ) throws -> UsageSnapshot {
     let metrics = makeMetrics(
@@ -71,7 +77,10 @@ private func makeSnapshot(
     )
     let source = makeSource(
         completeThrough: completeThrough,
-        refreshedAt: refreshedAt
+        refreshedAt: refreshedAt,
+        costBasis: costBasis,
+        reportingMode: reportingMode,
+        includedInOverallTotals: includedInOverallTotals
     )
     let report = PersonalUsageResponse(metrics: metrics, source: source)
     return UsageSnapshot(
@@ -152,7 +161,13 @@ private func makeBudget(
 private func makeWindowModel(
     selection: UsageSelection = .thisMonth,
     platformStates: [PlatformDataState] = [.disabled, .empty, .failed("Synthetic failure"), .partial],
-    monthlyBudget: String = "0"
+    monthlyBudget: String = "0",
+    costBasis: String = "estimate",
+    reportingMode: String = "informational",
+    includedInOverallTotals: Bool = false,
+    mtdRequests: Int64 = 8_400,
+    mtdTotalTokens: Int64 = 1_200_000_000,
+    mtdSpend: String = "128.40"
 ) throws -> DashboardWindowModel {
     let refreshedAt = utcDate(2026, 12, 31, hour: 10, minute: 8)
     let deepDiveSnapshot = try makeSnapshot(
@@ -162,15 +177,21 @@ private func makeWindowModel(
         spend: "10.00",
         completeThrough: "2026-12-30",
         refreshedAt: refreshedAt,
+        costBasis: costBasis,
+        reportingMode: reportingMode,
+        includedInOverallTotals: includedInOverallTotals,
         modelRows: makeModelRows()
     )
     let mtdSnapshot = try makeSnapshot(
         selection: .thisMonth,
-        requests: 8_400,
-        totalTokens: 1_200_000_000,
-        spend: "128.40",
+        requests: mtdRequests,
+        totalTokens: mtdTotalTokens,
+        spend: mtdSpend,
         completeThrough: "2026-12-30",
         refreshedAt: refreshedAt,
+        costBasis: costBasis,
+        reportingMode: reportingMode,
+        includedInOverallTotals: includedInOverallTotals,
         modelRows: []
     )
     let platforms = platformStates.enumerated().map { index, state in
@@ -203,6 +224,62 @@ private func makeWindowModel(
 }
 
 struct DashboardWindowTests {
+    @Test func allSelectionsRoundTripThroughTheSharedRangeChoice() throws {
+        let customWindow = try UsageWindow(
+            start: utcDate(2026, 12, 4),
+            end: utcDate(2026, 12, 8),
+            now: utcDate(2026, 12, 31, hour: 10, minute: 8)
+        )
+        let selections: [UsageSelection] = [
+            .today,
+            .thisMonth,
+            .last7Days,
+            .last30Days,
+            .last90Days,
+            .last12Months,
+            .maxWindow,
+            .custom(customWindow),
+        ]
+
+        for selection in selections {
+            let choice = DashboardRangeChoice.initial(from: selection)
+            let roundTrip = choice.usageSelection(
+                customStart: customWindow.start,
+                customEnd: customWindow.end
+            )
+            #expect(roundTrip == selection)
+        }
+    }
+
+    @Test func testSelectedAndMTDLabelsStayDistinct() throws {
+        let model = try makeWindowModel(selection: .today)
+
+        #expect(
+            model.selectedStatusLabel
+                == "Selected: Today — 2026-12-31 UTC · data through 2026-12-30"
+        )
+        #expect(model.mtdStatusLabel == "MTD · data through 2026-12-30")
+        #expect(model.kpiCards.first?.sublabel == "MTD · not billed")
+    }
+
+    @Test func unexpectedCostBasisSuppressesMoneyButKeepsCounts() throws {
+        let model = try makeWindowModel(
+            selection: .today,
+            costBasis: "charge",
+            reportingMode: "billed",
+            includedInOverallTotals: true,
+            mtdRequests: 1,
+            mtdTotalTokens: 4,
+            mtdSpend: "8.90"
+        )
+
+        #expect(model.kpiCards.map(\.value) == ["Unavailable", "1 req", "4 tok"])
+        #expect(model.donutSlices(for: .cost).isEmpty)
+        #expect(model.donutTotalText(for: .cost) == "Unavailable")
+        #expect(model.allPlatformTotalText == "Unavailable")
+        #expect(model.deepDive.dailyRows.isEmpty)
+    }
+
     @MainActor
     @Test func testWindowInitializationDoesNotMutateControllerSelection() throws {
         let controller = UsageController(
@@ -243,7 +320,7 @@ struct DashboardWindowTests {
         #expect(values == ["$128", "8.4K req", "1.2B tok"])
         #expect(model.kpiCards.map(\.title) == ["EST. SPEND", "REQUESTS", "TOKENS"])
         #expect(model.kpiCards.map(\.sublabel) == [
-            "EnMaaS · not billed",
+            "MTD · not billed",
             "in this period",
             "input + output",
         ])

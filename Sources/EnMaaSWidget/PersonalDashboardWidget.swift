@@ -10,8 +10,8 @@ struct PersonalDashboardWidget: Widget {
         ) { entry in
             PersonalDashboardWidgetView(entry: entry)
         }
-        .configurationDisplayName("Personal Dashboard")
-        .description("Spend, requests, tokens, model mix, and daily trend.")
+        .configurationDisplayName("EnMaasBar · Personal Dashboard")
+        .description("Your personal EnMaaS dashboard with spend, requests, tokens, model mix, and daily trend.")
         .supportedFamilies([.systemLarge])
     }
 }
@@ -20,12 +20,12 @@ struct PersonalDashboardWidgetView: View {
     let entry: SnapshotEntry
 
     var body: some View {
-        let model = WidgetDisplayModel(snapshot: entry.snapshot, kind: .personalDashboard)
+        let model = WidgetDisplayModel(snapshot: entry.snapshot, kind: .personalDashboard, displayDate: entry.date)
 
-        UsageWidgetCard(model: model, title: "EnMaaS · Personal usage") {
+        UsageWidgetCard(model: model, title: "Personal Dashboard") {
             VStack(alignment: .leading, spacing: 6) {
                 WidgetHeaderView(
-                    title: "EnMaaS · Personal usage", compactTitle: "EnMaaS", periodText: model.periodText
+                    title: "Personal Dashboard", compactTitle: "My usage", periodText: model.periodText
                 )
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     WidgetMetricView(

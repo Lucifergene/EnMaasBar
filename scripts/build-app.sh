@@ -11,16 +11,8 @@ STAGING_APPEX="$STAGING_PLUGINS/EnMaaSWidget.appex"
 STAGING_APPEX_CONTENTS="$STAGING_APPEX/Contents"
 STAGING_APPEX_MACOS="$STAGING_APPEX_CONTENTS/MacOS"
 
-# SwiftPM writes --arch build products to .build/out on newer toolchains and
-# .build/apple on older ones; accept either.
-resolve_build_products() {
-  if [ -d "$ROOT/.build/out/Products/Release" ]; then
-    printf '%s' "$ROOT/.build/out/Products/Release"
-  else
-    printf '%s' "$ROOT/.build/apple/Products/Release"
-  fi
-}
 SHA256SUMS="$ROOT/dist/SHA256SUMS"
+RETIRED_OUTPUT="$ROOT/.build/retired-build-output"
 APP_ENTITLEMENTS="Resources/EnMaaSMenuBar.entitlements"
 WIDGET_ENTITLEMENTS="Sources/EnMaaSWidget/EnMaaSWidget.entitlements"
 SIGNING_IDENTITY="${CODESIGN_IDENTITY:--}"
@@ -52,6 +44,24 @@ if [[ -n "$APP_PROFILE" || -n "$WIDGET_PROFILE" ]]; then
   fi
 fi
 
+
+# SwiftPM writes --arch build products to .build/out on newer toolchains and
+# .build/apple on older ones; accept either.
+resolve_build_products() {
+  if [ -d "$ROOT/.build/out/Products/Release" ]; then
+    printf '%s' "$ROOT/.build/out/Products/Release"
+  else
+    printf '%s' "$ROOT/.build/apple/Products/Release"
+  fi
+}
+
+retire_path() {
+  local path=$1
+  [[ -e "$path" || -L "$path" ]] || return 0
+  mkdir -p "$RETIRED_OUTPUT"
+  mv "$path" "$RETIRED_OUTPUT/$(basename "$path").$(date +%s).$$"
+}
+
 cd "$ROOT"
 
 # SwiftPM emits one universal Mach-O per product when both architectures are
@@ -61,6 +71,8 @@ swift build -c release --arch arm64 --arch x86_64 --product EnMaaSWidget
 
 BUILD_PRODUCTS="$(resolve_build_products)"
 
+retire_path "$STAGING"
+retire_path "$APP"
 mkdir -p "$STAGING_MACOS" "$STAGING_APPEX_MACOS" "$ROOT/dist"
 cp "$BUILD_PRODUCTS/EnMaaSMenuBar" "$STAGING_MACOS/EnMaaSMenuBar"
 cp Resources/Info.plist "$STAGING_CONTENTS/Info.plist"
@@ -71,6 +83,8 @@ VERSION="$("$ROOT/scripts/release-metadata.sh" \
   "$STAGING_CONTENTS/Info.plist" \
   "$STAGING_APPEX_CONTENTS/Info.plist")"
 ZIP="$ROOT/dist/EnMaaSMenuBar-v${VERSION}-macos-universal.zip"
+retire_path "$ZIP"
+retire_path "$SHA256SUMS"
 
 # Clear previous profiles because ditto merges existing bundles.
 rm -f "$STAGING_CONTENTS/embedded.provisionprofile" \

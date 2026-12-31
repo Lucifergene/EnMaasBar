@@ -38,6 +38,9 @@ struct FileCredentialStoreTests {
         try store.save("synthetic-key")
         let permissions = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as! Int
         #expect(permissions & 0o777 == 0o600)
+        let parent = url.deletingLastPathComponent()
+        let attributes = try FileManager.default.attributesOfItem(atPath: parent.path)
+        #expect(attributes[.posixPermissions] as? Int == 0o700)
         #expect(try store.load() == "synthetic-key")
     }
 
@@ -86,5 +89,20 @@ struct FileCredentialStoreTests {
         try FileCredentialStore(fileURL: url).save("synthetic-key")
         let permissions = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as! Int
         #expect(permissions & 0o777 == 0o600)
+    }
+}
+
+extension FileCredentialStoreTests {
+    @Test func refusesOversizedKeyAndNonRegularFiles() throws {
+        let directory = try tempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = directory.appendingPathComponent("key")
+        let store = FileCredentialStore(fileURL: key)
+        try Data(repeating: 120, count: 70_000).write(to: key)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: key.path)
+        #expect(throws: CredentialStoreError.invalidValue) { try store.load() }
+        try store.remove()
+        try FileManager.default.createDirectory(at: key, withIntermediateDirectories: false)
+        #expect(throws: CredentialStoreError.unsafePermissions) { try store.load() }
     }
 }

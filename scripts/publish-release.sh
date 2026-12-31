@@ -25,7 +25,7 @@ if [[ "$tag" == *-rc* ]]; then
 fi
 
 # Create the draft first so an asset upload failure leaves it unpublished.
-gh release create "$tag" "${flags[@]}" --title "EnMaaS $tag" --notes-file "$notes"
+gh release create "$tag" "${flags[@]}" --title "EnMaasBar $tag" --notes-file "$notes"
 gh release upload "$tag" "$assets"/*
 
 # Compare GitHub's digests for the uploaded bytes, including SHA256SUMS itself,

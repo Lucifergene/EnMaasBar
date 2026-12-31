@@ -124,6 +124,96 @@ struct PersonalOverviewTests {
         #expect(await engine.state == .ready(overview))
     }
 
+    @Test(arguments: [AIRClientError.forbidden, AIRClientError.unexpectedResponse])
+    func testMTDSuccessAndSelectedFailurePublishSeparateResults(
+        selectedFailure: AIRClientError
+    ) async throws {
+        let client = OverviewReportingDouble(selectedFailure: selectedFailure)
+        let engine = makeEngine(client)
+
+        await engine.refresh()
+
+        guard case .ready(let overview) = await engine.state else {
+            Issue.record("Expected the MTD surface to remain ready")
+            return
+        }
+        let selectedResult = await engine.selectedResult
+        #expect(selectedResult.status == .failed(UsageEngine.message(for: selectedFailure)))
+        #expect(selectedResult.snapshot == nil)
+        #expect(selectedResult.dataThrough == nil)
+        #expect(overview.enmaasMTD.window.start == utcDate(2026, 12, 1))
+        #expect(overview.enmaasMTD.source.completeThrough == "2026-12-30")
+        #expect(await engine.snapshot == nil)
+        #expect(await client.identityCalls == 1)
+        #expect(await client.snapshotCalls == [.last7Days, .thisMonth])
+    }
+
+    @Test func testIdenticalMTDAndSelectedWindowsDeduplicate() async throws {
+        let client = OverviewReportingDouble()
+        let engine = UsageEngine(
+            credentialStore: OverviewCredentialStore(),
+            reportingClient: client,
+            selection: .thisMonth,
+            clock: { overviewNow }
+        )
+
+        await engine.refresh()
+
+        #expect(await client.identityCalls == 1)
+        #expect(await client.snapshotCalls == [.thisMonth])
+        let expectedSharedWindow = try UsageSelection.thisMonth.window(now: overviewNow)
+        #expect(await engine.snapshot?.window == expectedSharedWindow)
+    }
+
+    @Test func testRangeOnlyChangeRetainsMTDWithoutRefetchingIt() async throws {
+        let client = OverviewReportingDouble()
+        let engine = makeEngine(client)
+        await engine.refresh()
+        let mtdOverview = try #require(await engine.presentation.overview)
+
+        await engine.setSelection(.today)
+
+        #expect(await client.identityCalls == 2)
+        #expect(await client.snapshotCalls == [.last7Days, .thisMonth, .today])
+        #expect(await engine.presentation.overview == mtdOverview)
+        let todayWindow = try UsageSelection.today.window(now: overviewNow)
+        #expect(await engine.snapshot?.window == todayWindow)
+    }
+
+    @Test func testDelayedOldGenerationCannotPublishOverNewerSelection() async throws {
+        let client = OverviewReportingDouble(pauseSelected: true)
+        let engine = makeEngine(client)
+
+        async let oldRefresh = engine.refresh()
+        await client.waitForSelectedStart()
+        await engine.setSelection(.thisMonth)
+        await client.resumeSelected()
+        _ = await oldRefresh
+
+        let selectedResult = await engine.selectedResult
+        let selectedSnapshot = try #require(selectedResult.snapshot)
+        #expect(selectedResult.status == .ready)
+        #expect(selectedSnapshot.window.start == utcDate(2026, 12, 1))
+        #expect(selectedSnapshot.window.end == utcDate(2026, 12, 31))
+        #expect(await client.snapshotCalls.last == .thisMonth)
+    }
+
+    @Test func testNoSuccessfulFetchLeavesLastSuccessfulRefreshUnavailable() async throws {
+        let client = OverviewReportingDouble(
+            selectedFailure: .sourceUnavailable,
+            mtdFailure: .sourceUnavailable
+        )
+        let engine = makeEngine(client)
+
+        await engine.refresh()
+
+        #expect(await engine.lastSuccessfulRefreshAt == nil)
+        let state = await engine.state
+        #expect(state == .failed("Source unavailable"))
+        #expect(await engine.snapshot == nil)
+        #expect(await engine.presentation.overview == nil)
+    }
+
     @Test func testOverviewFetchesCatalogForModelRouting() async throws {
         let entries = [
             ModelCatalogEntry(
@@ -234,9 +324,13 @@ private actor OverviewReportingDouble: AIROverviewReporting {
     private let catalogEntries: [ModelCatalogEntry]
     private let delayTrend: Bool
     private var pauseMTD: Bool
+    private var pauseSelected: Bool
     private var mtdFailure: AIRClientError?
     private var mtdStarted: CheckedContinuation<Void, Never>?
     private var mtdPaused: CheckedContinuation<Void, Never>?
+    private var selectedStarted: CheckedContinuation<Void, Never>?
+    private var selectedPaused: CheckedContinuation<Void, Never>?
+    private(set) var identityCalls = 0
     private(set) var platformCalls: [UsagePlatform] = []
     private(set) var snapshotCalls: [UsageSelection] = []
     private(set) var catalogCalls: [String] = []
@@ -248,23 +342,30 @@ private actor OverviewReportingDouble: AIROverviewReporting {
         platformFailure: (UsagePlatform, AIRClientError)? = nil,
         monthlyBudget: Decimal? = 100,
         selectedFailure: AIRClientError? = nil,
+        mtdFailure: AIRClientError? = nil,
         budgetFailure: AIRClientError? = nil,
         catalogEntries: [ModelCatalogEntry] = [],
         delayTrend: Bool = false,
-        pauseMTD: Bool = false
+        pauseMTD: Bool = false,
+        pauseSelected: Bool = false
     ) {
         account = identity
         self.platforms = platforms
         self.platformFailure = platformFailure
         self.monthlyBudget = monthlyBudget
         self.selectedFailure = selectedFailure
+        self.mtdFailure = mtdFailure
         self.budgetFailure = budgetFailure
         self.catalogEntries = catalogEntries
         self.delayTrend = delayTrend
         self.pauseMTD = pauseMTD
+        self.pauseSelected = pauseSelected
     }
 
-    func identity(key: String) -> AIRIdentity { account }
+    func identity(key: String) -> AIRIdentity {
+        identityCalls += 1
+        return account
+    }
 
     func snapshot(key: String, selection: UsageSelection, now: Date) async throws -> UsageSnapshot {
         snapshotCalls.append(selection)
@@ -275,8 +376,13 @@ private actor OverviewReportingDouble: AIROverviewReporting {
                 await withCheckedContinuation { mtdPaused = $0 }
             }
             if let mtdFailure { throw mtdFailure }
-        } else if let selectedFailure {
-            throw selectedFailure
+        } else {
+            selectedStarted?.resume()
+            selectedStarted = nil
+            if pauseSelected {
+                await withCheckedContinuation { selectedPaused = $0 }
+            }
+            if let selectedFailure { throw selectedFailure }
         }
         let report = try decodeUsageFixture("ready")
         return UsageSnapshot(
@@ -337,6 +443,12 @@ private actor OverviewReportingDouble: AIROverviewReporting {
 
     func failMTD() { mtdFailure = .sourceUnavailable }
 
+    func resumeSelected() {
+        pauseSelected = false
+        selectedPaused?.resume()
+        selectedPaused = nil
+    }
+
     func waitForMTDStart() async {
         guard !snapshotCalls.contains(.thisMonth) else { return }
         await withCheckedContinuation { mtdStarted = $0 }
@@ -346,5 +458,10 @@ private actor OverviewReportingDouble: AIROverviewReporting {
         pauseMTD = false
         mtdPaused?.resume()
         mtdPaused = nil
+    }
+
+    func waitForSelectedStart() async {
+        guard !snapshotCalls.contains(.last7Days) else { return }
+        await withCheckedContinuation { selectedStarted = $0 }
     }
 }

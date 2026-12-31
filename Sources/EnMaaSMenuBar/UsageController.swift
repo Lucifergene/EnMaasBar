@@ -35,18 +35,22 @@ public final class UsageController: ObservableObject {
     }
     @Published public private(set) var snapshot: UsageSnapshot?
     @Published public private(set) var overview: PersonalOverview?
+    @Published public private(set) var selectedResult: UsageResult
+    @Published public private(set) var lastSuccessfulRefreshAt: Date?
     @Published public private(set) var lastError: String?
+    @Published private(set) var launchAssessment: AIRConnectionStatus?
+    @Published private(set) var budgetObservation = BudgetObservation(accountRevision: 0, availability: .unavailable)
+    @Published public private(set) var widgetStorageIssue: WidgetSnapshotStorageIssue?
 
     private let engine: UsageEngine
+    let connectionModel: ConnectionModel
     private var preferences: AppPreferences
     private var observation: Task<Void, Never>?
     private var wakeObservation: AnyCancellable?
     private var selectionUpdate: Task<Void, Never>?
-    private var removal: Task<Void, Never>?
-    private var removalCount = 0
     private var renderedRevision = 0
 
-    public init(
+    public convenience init(
         credentialStore: CredentialStore,
         reportingClient: AIRReporting,
         selection: UsageSelection? = nil,
@@ -62,9 +66,23 @@ public final class UsageController: ObservableObject {
             clock: { await clock() },
             widgetSnapshotStore: widgetSnapshotStore
         )
+        self.init(engine: engine, selection: initialSelection, preferences: preferences)
+    }
+
+    convenience init(
+        connection: AIRConnection, preferences: AppPreferences, widgetSnapshotStore: WidgetSnapshotStore?
+    ) {
+        let selection = preferences.usageSelection
+        let engine = UsageEngine(connection: connection, selection: selection, widgetSnapshotStore: widgetSnapshotStore)
+        self.init(engine: engine, selection: selection, preferences: preferences)
+    }
+
+    private init(engine: UsageEngine, selection: UsageSelection, preferences: AppPreferences) {
         self.engine = engine
+        self.connectionModel = ConnectionModel(engine: engine)
         self.preferences = preferences
-        self.selection = initialSelection
+        self.selection = selection
+        self.selectedResult = UsageResult(status: .loading)
         observation = Task { [weak self] in
             for await _ in await engine.states() {
                 await self?.renderEngineState()
@@ -77,7 +95,11 @@ public final class UsageController: ObservableObject {
     }
 
     func startInMenuBar() -> Self {
-        Task { [engine] in await engine.start() }
+        Task { [weak self, engine] in
+            let assessment = await engine.assessConnection()
+            self?.launchAssessment = assessment
+            await engine.startAfterAssessment()
+        }
         wakeObservation = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
             .sink { [weak self] _ in
                 Task { @MainActor in
@@ -99,16 +121,10 @@ public final class UsageController: ObservableObject {
         await renderEngineState()
     }
 
-    func preferencesDidChange() async {
-        await selectionUpdate?.value
-        await engine.preferencesDidChange()
-        await renderEngineState()
-    }
-
-    public func replaceCredential(_ key: String) async throws {
+    public func replaceCredential(_ key: String, confirmedOrigin: ConfirmedAIROrigin? = nil) async throws {
         await selectionUpdate?.value
         do {
-            try await engine.replaceCredential(key)
+            try await engine.replaceCredential(key, confirmedOrigin: confirmedOrigin)
         } catch {
             await renderEngineState()
             throw error
@@ -116,14 +132,18 @@ public final class UsageController: ObservableObject {
         await renderEngineState()
     }
 
-    public func removeCredential() throws {
-        removal = try engine.removeCredentialImmediately()
-        removalCount += 1
-        snapshot = nil
-        overview = nil
-        lastError = nil
-        engineState = .needsSetup
-        state = .needsSetup
+    public func removeCredential() async throws {
+        try await engine.removeCredential()
+        await renderEngineState()
+    }
+
+    func retryWidgetCleanup() async {
+        await engine.retryWidgetCleanup()
+        await renderEngineState()
+    }
+
+    func widgetShouldOpenDashboard() async -> Bool {
+        await connectionModel.assessLaunch().allowsRefresh
     }
 
     private func refreshAfterSelectionChange() async {
@@ -133,15 +153,24 @@ public final class UsageController: ObservableObject {
     }
 
     private func renderEngineState() async {
-        let removalCount = self.removalCount
-        await removal?.value
         let projection = await engine.presentation
-        guard removalCount == self.removalCount, projection.revision > renderedRevision else { return }
+        guard projection.revision > renderedRevision else { return }
 
         renderedRevision = projection.revision
         snapshot = projection.snapshot
         overview = projection.overview
+        selectedResult = projection.selectedResult
+        lastSuccessfulRefreshAt = projection.lastSuccessfulRefreshAt
         engineState = projection.state
+        widgetStorageIssue = projection.widgetIssue
+        let usageIsReady: Bool
+        if case .ready = projection.state { usageIsReady = true } else { usageIsReady = false }
+        let newBudget = BudgetObservation(
+            accountRevision: projection.accountRevision,
+            availability: BudgetAvailability(budget: projection.overview?.budget, usageIsReady: usageIsReady)
+        )
+        if budgetObservation != newBudget { budgetObservation = newBudget }
+        connectionModel.applyEngineStatus(projection.connection)
         switch projection.state {
         case .needsSetup:
             state = .needsSetup
@@ -156,10 +185,10 @@ public final class UsageController: ObservableObject {
             state = .stale
             lastError = reason
         case .failed(let reason):
-            if reason == UsageEngine.airOriginNotConfiguredMessage {
+            if projection.connection == .unavailable(.missingConfiguration) {
                 state = .configurationRequired
             } else {
-                state = projection.unauthorized ? .unauthorized : .failed
+                state = projection.connection.issue?.isAuthorizationDenial == true ? .unauthorized : .failed
             }
             lastError = reason
         }

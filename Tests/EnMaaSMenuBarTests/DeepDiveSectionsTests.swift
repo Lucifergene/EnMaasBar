@@ -41,7 +41,10 @@ private func makeMetrics(
 
 private func makeSource(
     completeThrough: String,
-    refreshedAt: Date
+    refreshedAt: Date,
+    costBasis: String = "estimate",
+    reportingMode: String = "informational",
+    includedInOverallTotals: Bool = false
 ) -> UsageSourceMetadata {
     UsageSourceMetadata(
         status: .ready,
@@ -49,15 +52,18 @@ private func makeSource(
         completeThrough: completeThrough,
         partialDayAsOf: nil,
         lastSuccessfulSync: refreshedAt,
-        reportingMode: "informational",
-        costBasis: "estimate",
-        includedInOverallTotals: false
+        reportingMode: reportingMode,
+        costBasis: costBasis,
+        includedInOverallTotals: includedInOverallTotals
     )
 }
 
 private func makeSnapshot(
     selection: UsageSelection,
     refreshedAt: Date,
+    costBasis: String = "estimate",
+    reportingMode: String = "informational",
+    includedInOverallTotals: Bool = false,
     modelRows: [ModelUsageRow] = [],
     providerRows: [ProviderUsageRow] = [],
     dailyRows: [DailyUsageRow] = []
@@ -74,7 +80,10 @@ private func makeSnapshot(
     )
     let source = makeSource(
         completeThrough: "2026-12-30",
-        refreshedAt: refreshedAt
+        refreshedAt: refreshedAt,
+        costBasis: costBasis,
+        reportingMode: reportingMode,
+        includedInOverallTotals: includedInOverallTotals
     )
     return UsageSnapshot(
         identity: AIRIdentity(username: "synthetic-user", appliedRole: "ic"),
@@ -215,6 +224,50 @@ private func makeModel(
 }
 
 struct DeepDiveSectionsTests {
+    @Test func unexpectedCostBasisSuppressesMoneyRanksAndDailyDollars() throws {
+        let refreshedAt = utcDate(2026, 12, 31)
+        let dailyRow = DailyUsageRow(
+            day: "2026-12-30",
+            partial: false,
+            metrics: makeMetrics(
+                requests: 1,
+                inputTokens: 2,
+                outputTokens: 3,
+                totalTokens: 4,
+                cacheReadTokens: 5,
+                cacheWriteTokens: 6,
+                reasoningTokens: 7,
+                spend: "8.90"
+            )
+        )
+        let snapshot = try makeSnapshot(
+            selection: .thisMonth,
+            refreshedAt: refreshedAt,
+            costBasis: "charge",
+            reportingMode: "billed",
+            includedInOverallTotals: true,
+            modelRows: makeModelRows(),
+            providerRows: [],
+            dailyRows: [dailyRow]
+        )
+        let model = DeepDiveModel(
+            snapshot: snapshot,
+            selection: .thisMonth,
+            catalog: [],
+            now: refreshedAt
+        )
+        let rows = model.modelRows(sortedBy: .model, ascending: true)
+        let dollarPoints = model.dailyPoints(for: .dollars)
+
+        #expect(rows.map(\.requestsText) == ["3", "5", "10"])
+        #expect(rows.map(\.tokensText) == ["20", "30", "10"])
+        #expect(rows.map(\.spendText) == ["Unavailable", "Unavailable", "Unavailable"])
+        #expect(rows.map(\.shareText) == ["Unavailable", "Unavailable", "Unavailable"])
+        let availableDay = try #require(dollarPoints.first { !$0.isMissing })
+        #expect(availableDay.formattedValue == "Unavailable")
+        #expect(availableDay.value == nil)
+    }
+
     @Test func testDailyChartTogglesDollarsAndTokensWithPeriod() throws {
         let selection = UsageSelection.custom(
             try UsageWindow(
@@ -360,7 +413,7 @@ struct DeepDiveSectionsTests {
 
         #expect(rows.map(\.spendText) == ["$1", "$0.16"])
         #expect(rows.map(\.spend) == [Decimal(string: "1.49")!, Decimal(string: "0.16")!])
-        #expect(rows.map(\.spend).reduce(Decimal.zero, +) == Decimal(string: "1.65")!)
+        #expect(rows.compactMap(\.spend).reduce(Decimal.zero, +) == Decimal(string: "1.65")!)
     }
 
     @Test func testModelRowsExpandToSevenTokenCategories() throws {

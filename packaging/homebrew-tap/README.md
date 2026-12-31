@@ -2,7 +2,7 @@
 
 This directory is the reference copy of a future Homebrew tap repository. The
 main repository has no GitHub remote yet, so the Ruby files intentionally use
-the constant `GITHUB_REPO = "Lucifergene/EnMaasBar".freeze` (already filled). The bump script fills
+the placeholder `GITHUB_REPO = "OWNER/REPO".freeze`. The bump script replaces
 that constant and the placeholder SHA-256 digests when a stable release is
 published. `:no_check` is deliberately not used.
 

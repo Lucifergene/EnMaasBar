@@ -7,8 +7,8 @@ struct MyOverviewWidget: Widget {
         StaticConfiguration(kind: WidgetKind.myOverview.rawValue, provider: SnapshotProvider()) { entry in
             MyOverviewWidgetView(entry: entry)
         }
-        .configurationDisplayName("My Overview")
-        .description("Spend, requests, tokens, and a recent daily trend.")
+        .configurationDisplayName("EnMaasBar · My usage")
+        .description("Your personal EnMaaS spend, requests, tokens, and recent daily trend.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
@@ -18,11 +18,11 @@ struct MyOverviewWidgetView: View {
     let entry: SnapshotEntry
 
     var body: some View {
-        let model = WidgetDisplayModel(snapshot: entry.snapshot, kind: .myOverview)
+        let model = WidgetDisplayModel(snapshot: entry.snapshot, kind: .myOverview, displayDate: entry.date)
 
-        UsageWidgetCard(model: model, title: "EnMaaS") {
+        UsageWidgetCard(model: model, title: "My usage") {
             VStack(alignment: .leading, spacing: 7) {
-                WidgetHeaderView(title: "EnMaaS", periodText: model.periodText)
+                WidgetHeaderView(title: "My usage", periodText: model.periodText)
                 if family == .systemSmall {
                     WidgetMetricView(
                         value: model.spendText, title: "Estimated spend", color: WidgetColor.spend, font: .largeTitle

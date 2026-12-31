@@ -1,6 +1,9 @@
-# Linux Debian packaging
+# EnMaaS Companion Debian packaging
 
-Build, install, upgrade, and remove Ubuntu 24.04 packages for the Qt companion.
+Build, install, upgrade, and remove Ubuntu 24.04 packages for EnMaaS Companion,
+the Linux Qt counterpart to EnMaasBar. The packages retain the existing
+`enmaas-companion`, `enmaas`, and `io.enmaas.EnMaaSCompanion` identifiers for
+compatibility.
 
 ## Build
 

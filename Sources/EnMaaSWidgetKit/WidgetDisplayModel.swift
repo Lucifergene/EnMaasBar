@@ -66,7 +66,9 @@ public struct WidgetDisplayModel: Equatable, Sendable {
     public let accessibilitySummary: String
     public let deepLinkURL: URL
 
-    public init(snapshot: WidgetSnapshot?, kind: WidgetKind, timeZone: TimeZone = .current) {
+    public init(
+        snapshot: WidgetSnapshot?, kind: WidgetKind, timeZone: TimeZone = .current, displayDate: Date? = nil
+    ) {
         self.kind = kind
         self.deepLinkURL = kind.deepLinkURL
 
@@ -98,7 +100,7 @@ public struct WidgetDisplayModel: Equatable, Sendable {
             return
         }
 
-        if snapshot.state == .stale {
+        if snapshot.state == .stale || displayDate.map({ $0 >= WidgetSnapshotPresentation.staleDate(for: snapshot) }) == true {
             state = .stale
         } else if snapshot.isEmpty {
             state = .noData
@@ -110,7 +112,9 @@ public struct WidgetDisplayModel: Equatable, Sendable {
         periodText = Self.formatPeriod(start: snapshot.period.start, end: snapshot.period.end)
         dataThroughText = Self.formatDataThrough(snapshot.dataThrough)
         lastUpdatedText = Self.formatUpdate(snapshot.refreshedAt, timeZone: timeZone)
-        spendText = Self.formatSpend(snapshot.metrics.spendUSD)
+        spendText = snapshot.costAvailable
+            ? Self.formatSpend(snapshot.metrics.spendUSD)
+            : "Not available"
         requestText = Self.formatCount(snapshot.metrics.requests)
         tokenText = Self.formatCount(snapshot.metrics.totalTokens)
 
@@ -121,11 +125,16 @@ public struct WidgetDisplayModel: Equatable, Sendable {
 
         let usesModelMix = kind == .modelMix || kind == .personalDashboard
         if usesModelMix {
-            let sources = snapshot.modelShares.map { share in
-                WidgetSliceSource(name: share.name, value: share.spendUSD)
-            }
+            let sources = snapshot.costAvailable
+                ? snapshot.modelShares.compactMap { share -> WidgetSliceSource? in
+                    guard share.costAvailable else { return nil }
+                    return WidgetSliceSource(name: share.name, value: share.spendUSD)
+                }
+                : []
             slices = makeWidgetSlices(from: sources, otherLabel: "Other")
-            modelSpendText = Self.formatSpend(slices.map(\.value).reduce(.zero, +))
+            modelSpendText = slices.isEmpty
+                ? "Not available"
+                : Self.formatSpend(slices.map(\.value).reduce(.zero, +))
             metricTitle = "Share of estimated spend"
         } else {
             slices = []
@@ -142,7 +151,11 @@ public struct WidgetDisplayModel: Equatable, Sendable {
             summary += " EnMaaS will update when usage is available. Last update \(lastUpdatedText)."
         } else {
             if kind != .dailyTrend {
-                summary += " Estimated spend $\(formatUSDDisplayValue(snapshot.metrics.spendUSD)). Period \(periodText)."
+                if snapshot.costAvailable {
+                    summary += " Estimated spend $\(formatUSDDisplayValue(snapshot.metrics.spendUSD)). Period \(periodText)."
+                } else {
+                    summary += " Estimated spend unavailable. Period \(periodText)."
+                }
             }
             if kind == .myOverview || kind == .personalDashboard {
                 summary += " Requests \(requestText). Tokens \(tokenText)."
@@ -196,11 +209,12 @@ public struct WidgetDisplayModel: Equatable, Sendable {
             snapshot.dailySeries.map { (calendar.startOfDay(for: $0.day), $0) },
             uniquingKeysWith: { _, latest in latest }
         )
+        let includeDailySpend = snapshot.costAvailable
         let days = (0..<7).compactMap { offset -> DailyTrendDay? in
             guard let day = calendar.date(byAdding: .day, value: offset, to: start), day <= end else {
                 return nil
             }
-            return DailyTrendDay(day: day, label: formatDay(day), point: byDay[day])
+            return DailyTrendDay(day: day, label: formatDay(day), point: includeDailySpend ? byDay[day] : nil)
         }
         let points = days.compactMap(\.point)
         let total = points.map(\.spendUSD).reduce(.zero, +)
@@ -315,5 +329,17 @@ public struct WidgetDisplayModel: Equatable, Sendable {
         formatter.timeZone = timeZone
         formatter.dateFormat = "MMM d, HH:mm"
         return formatter.string(from: date)
+    }
+}
+
+public enum WidgetSnapshotPresentation {
+    public static let refreshInterval: TimeInterval = 15 * 60
+
+    public static func snapshot(isPreview: Bool, load: () -> WidgetSnapshot?) -> WidgetSnapshot? {
+        isPreview ? nil : load()
+    }
+
+    public static func staleDate(for snapshot: WidgetSnapshot) -> Date {
+        snapshot.refreshedAt.addingTimeInterval(refreshInterval)
     }
 }

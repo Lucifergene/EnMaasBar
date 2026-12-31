@@ -56,6 +56,7 @@ private func makeSnapshot(
     state: WidgetSnapshot.State = .ready,
     isEmpty: Bool = false,
     spend: String = "128.40",
+    costAvailable: Bool = true,
     dailySeries: [WidgetSnapshot.DailyPoint]? = nil
 ) -> WidgetSnapshot {
     WidgetSnapshot(
@@ -67,7 +68,8 @@ private func makeSnapshot(
         metrics: WidgetSnapshot.Metrics(
             spendUSD: isEmpty ? .zero : Decimal(string: spend)!,
             requests: isEmpty ? 0 : 8_400,
-            totalTokens: isEmpty ? 0 : 1_200_000_000
+            totalTokens: isEmpty ? 0 : 1_200_000_000,
+            costAvailable: costAvailable
         ),
         modelShares: isEmpty ? [] : [
             makeModelShare(name: "Model alpha", spend: "64.20", requests: 2_400, tokens: 410_000_000),
@@ -92,6 +94,30 @@ private func makeSnapshot(
 }
 
 struct WidgetDisplayModelTests {
+    @Test func unexpectedCostBasisSuppressesMoneyButPreservesCounts() {
+        let model = WidgetDisplayModel(
+            snapshot: makeSnapshot(
+                spend: "8.90",
+                costAvailable: false,
+                dailySeries: [
+                    makeDailyPoint(day: utcDate(2026, 12, 30), spend: "8.90", isPartial: false)
+                ]
+            ),
+            kind: .personalDashboard
+        )
+
+        #expect(model.spendText == "Not available")
+        #expect(model.requestText == "8.4K")
+        #expect(model.tokenText == "1.2B")
+        #expect(model.slices.isEmpty)
+        #expect(model.modelSpendText == "Not available")
+        #expect(model.dailyTrend.totalText == "Not available")
+        #expect(!model.accessibilitySummary.contains("$"))
+        #expect(model.accessibilitySummary.contains("Estimated spend unavailable"))
+        #expect(model.accessibilitySummary.contains("Requests 8.4K"))
+        #expect(model.accessibilitySummary.contains("Tokens 1.2B"))
+    }
+
     @Test func testDisplayModelLoadsReadySnapshotFromFile() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -290,5 +316,37 @@ struct WidgetDisplayModelTests {
         #expect(model.accessibilitySummary.contains("Other, 10%, 2 models"))
         #expect(WidgetDisplayModel.shareText(Decimal(1) / 1000) == "<1%")
         #expect(WidgetDisplayModel.shareText(Decimal(999) / 1000) == ">99%")
+    }
+}
+
+extension WidgetDisplayModelTests {
+    @Test func galleryPreviewNeverLoadsThePersonalSnapshot() {
+        var loads = 0
+        let preview = WidgetSnapshotPresentation.snapshot(isPreview: true) {
+            loads += 1
+            return nil
+        }
+        #expect(preview == nil)
+        #expect(loads == 0)
+        _ = WidgetSnapshotPresentation.snapshot(isPreview: false) {
+            loads += 1
+            return nil
+        }
+        #expect(loads == 1)
+    }
+}
+
+extension WidgetDisplayModelTests {
+    @Test func scheduledStaleRenderingKeepsPartialCoverageWithoutNewSnapshot() throws {
+        let snapshot = try #require(makeSnapshot(state: .partial))
+        let deadline = WidgetSnapshotPresentation.staleDate(for: snapshot)
+        let current = WidgetDisplayModel(
+            snapshot: snapshot, kind: .myOverview, displayDate: deadline.addingTimeInterval(-1)
+        )
+        let expired = WidgetDisplayModel(snapshot: snapshot, kind: .myOverview, displayDate: deadline)
+        #expect(current.state == .ready)
+        #expect(expired.state == .stale)
+        #expect(expired.isPartial)
+        #expect(expired.spendText == current.spendText)
     }
 }

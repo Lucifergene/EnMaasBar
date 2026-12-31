@@ -1,4 +1,9 @@
-# EnMaaS releases
+# EnMaasBar releases
+
+EnMaasBar is the macOS product. Release artifacts retain the existing
+`EnMaaSMenuBar` bundle and archive names, while EnMaaS Companion and `enmaas`
+continue to name the Linux and CLI surfaces. This preserves upgrade and
+package compatibility.
 
 ## Publication audit — 2026-12-31
 
@@ -220,12 +225,29 @@ unpublished.
 
 ## macOS installation
 
-Check the ZIP against `SHA256SUMS` before extracting it. Move
-`EnMaaSMenuBar.app` to Applications and try right-clicking it and choosing
+Verify the ZIP against `SHA256SUMS` before extracting it. Move
+`EnMaaSMenuBar.app` to Applications and complete the macOS-specific first-open
+flow before entering AIR credentials. Try right-clicking the app and choosing
 **Open**. If Gatekeeper blocks the ad-hoc signature, run
 `xattr -d com.apple.quarantine /Applications/EnMaaSMenuBar.app` for this app,
-then open it again.
+then open it again. Managed Macs may prohibit this override; follow the
+organization's installation policy instead.
 
-After a Homebrew cask upgrade, open the newly installed app once to register
-its embedded widget extension. Remove and re-add a placed widget if it
-disappears or continues to show the old version.
+Only after first launch is allowed, connect the personal AIR reporting key. The
+verified Homebrew path is:
+
+```sh
+brew tap Lucifergene/tap
+brew install --cask enmaas-menubar
+```
+
+After a cask upgrade, open the newly installed app once to register its
+embedded widget extension. Remove and re-add a placed widget if it disappears
+or continues to show the old version.
+
+## Homebrew evidence and ownership
+
+The cask commands above are the only install path documented as verified. A
+release owner must verify the live tap and hosted assets before broad
+distribution. Formula install and upgrade evidence remains pending, so no
+formula install command is documented until that path is verified.

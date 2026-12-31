@@ -23,7 +23,7 @@ var targets: [Target] = [
 products.append(.executable(name: "EnMaaSMenuBar", targets: ["EnMaaSMenuBar"]))
 products.append(.executable(name: "EnMaaSWidget", targets: ["EnMaaSWidget"]))
 targets += [
-    .executableTarget(name: "EnMaaSMenuBar", dependencies: ["EnMaaSCore"]),
+    .executableTarget(name: "EnMaaSMenuBar", dependencies: ["EnMaaSCore", "EnMaaSWidgetKit"]),
     .target(name: "EnMaaSWidgetKit", dependencies: ["EnMaaSCore"]),
     .executableTarget(
         name: "EnMaaSWidget",
@@ -33,7 +33,7 @@ targets += [
             .unsafeFlags(["-Xlinker", "-e", "-Xlinker", "_NSExtensionMain"])
         ]
     ),
-    .testTarget(name: "EnMaaSMenuBarTests", dependencies: ["EnMaaSMenuBar", "EnMaaSCore"]),
+    .testTarget(name: "EnMaaSMenuBarTests", dependencies: ["EnMaaSMenuBar", "EnMaaSCore", "EnMaaSWidgetKit"]),
     .testTarget(name: "EnMaaSWidgetTests", dependencies: ["EnMaaSWidgetKit", "EnMaaSCore"]),
 ]
 #endif

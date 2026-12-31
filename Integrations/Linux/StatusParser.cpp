@@ -47,7 +47,7 @@ StatusParseResult StatusParser::parse(
     if (exitCode == 2) {
         result.valid = true;
         result.state = SummaryState::NeedsSetup;
-        result.message = QStringLiteral("Credentials missing or unsafe. Run: enmaas login");
+        result.message = QStringLiteral("Credentials missing or unsafe. Run: enmaas login --confirm-origin <https-origin>");
         return result;
     }
     if (exitCode != 0 || exitStatus != QProcess::NormalExit) {

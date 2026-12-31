@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Darwin)
+import Darwin
+#endif
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -78,11 +83,10 @@ struct HTTPTransportTests {
         var request = URLRequest(url: URL(string: "https://synthetic-air.example.internal/api/v1/me")!)
         request.setValue("Bearer synthetic-key", forHTTPHeaderField: "Authorization")
 
-        let response = try await transport.send(request)
+        await #expect(throws: HTTPTransportError.redirectRejected) { try await transport.send(request) }
         let requests = RedirectProtocol.log.snapshot()
         let otherOriginRequests = requests.filter { $0.url?.host == "other.example" }
 
-        #expect(response.statusCode == 302)
         #expect(requests.count == 1)
         #expect(otherOriginRequests.isEmpty)
         #expect(
@@ -102,5 +106,48 @@ struct HTTPTransportTests {
         #expect(response.statusCode == 200)
         #expect(response.headers["content-type"] == "application/json")
         #expect(response.headers["retry-after"] == "2")
+    }
+}
+
+struct RealURLSessionTransportTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ENMAAS_REAL_TRANSPORT_TESTS"] == "1"))
+    func realURLSessionRejectsRedirectAndUntrustedTLS() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("enmaas-urlsession-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let fixture = try #require(Bundle.module.url(forResource: "urlsession_loopback", withExtension: "py"))
+        let server = Process()
+        server.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        server.arguments = ["python3", fixture.path, directory.path]
+        try server.run()
+        defer {
+            if server.isRunning { _ = kill(server.processIdentifier, SIGKILL) }
+            server.waitUntilExit()
+        }
+
+        let ready = directory.appendingPathComponent("ready")
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !FileManager.default.fileExists(atPath: ready.path), server.isRunning, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let ports = try String(contentsOf: ready, encoding: .utf8)
+            .split(whereSeparator: \.isWhitespace).compactMap { Int($0) }
+        try #require(ports.count == 2)
+
+        let transport = URLSessionTransport()
+        var redirect = URLRequest(url: try #require(URL(string: "http://127.0.0.1:\(ports[0])/start")))
+        redirect.setValue("Bearer synthetic-key", forHTTPHeaderField: "Authorization")
+        redirect.timeoutInterval = 5
+        await #expect(throws: HTTPTransportError.redirectRejected) { try await transport.send(redirect) }
+
+        var tls = URLRequest(url: try #require(URL(string: "https://127.0.0.1:\(ports[1])/start")))
+        tls.setValue("Bearer synthetic-key", forHTTPHeaderField: "Authorization")
+        tls.timeoutInterval = 5
+        await #expect(throws: HTTPTransportError.tlsFailure) { try await transport.send(tls) }
+
+        let requests = try String(contentsOf: directory.appendingPathComponent("requests"), encoding: .utf8)
+        #expect(requests == "intended bearer=1\n")
     }
 }

@@ -7,7 +7,7 @@ public enum MenuMetric: String, CaseIterable, Codable, Sendable {
     case enmaasMTDSpend
     case allPlatformMTDSpend
 
-    fileprivate var canonicalValue: Self {
+    package var canonicalValue: Self {
         switch self {
         case .estimatedSpend, .thisMonthSpend:
             .enmaasMTDSpend
@@ -33,6 +33,11 @@ public struct AppPreferences {
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+    }
+
+    package var setupDismissed: Bool {
+        get { defaults.bool(forKey: "setupDismissed") }
+        nonmutating set { defaults.set(newValue, forKey: "setupDismissed") }
     }
 
     public var menuMetric: MenuMetric {

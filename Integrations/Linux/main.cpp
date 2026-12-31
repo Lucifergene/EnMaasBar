@@ -68,12 +68,13 @@ int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("EnMaaS Companion"));
+    QApplication::setApplicationDisplayName(QStringLiteral("EnMaaS Companion"));
     QApplication::setApplicationVersion(QStringLiteral("0.1.0"));
     QApplication::setOrganizationName(QStringLiteral("EnMaaS"));
 
     QCommandLineParser parser;
     parser.setApplicationDescription(
-        QStringLiteral("Qt tray companion for EnMaaS usage status"));
+        QStringLiteral("Linux Qt companion for personal EnMaaS usage"));
     QCommandLineOption onceOption(
         QStringList{QStringLiteral("o"), QStringLiteral("once")},
         QStringLiteral("refresh once, log the state, and exit"));
@@ -125,7 +126,7 @@ int main(int argc, char *argv[])
                                                     StatusParser::spendText(primary),
                                                     primary.dataThrough);
             if (snapshot.state == SummaryState::NeedsSetup) {
-                qInfo().noquote() << "run enmaas login";
+                qInfo().noquote() << "run enmaas login --confirm-origin <https-origin>";
             }
             for (const auto &record : snapshot.records) {
                 qInfo().noquote()

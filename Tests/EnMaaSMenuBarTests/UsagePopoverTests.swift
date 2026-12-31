@@ -41,7 +41,10 @@ private func makeMetrics(
 
 private func makeSource(
     completeThrough: String,
-    refreshedAt: Date
+    refreshedAt: Date,
+    costBasis: String = "estimate",
+    reportingMode: String = "informational",
+    includedInOverallTotals: Bool = false
 ) -> UsageSourceMetadata {
     UsageSourceMetadata(
         status: .ready,
@@ -49,18 +52,22 @@ private func makeSource(
         completeThrough: completeThrough,
         partialDayAsOf: nil,
         lastSuccessfulSync: refreshedAt,
-        reportingMode: "informational",
-        costBasis: "estimate",
-        includedInOverallTotals: false
+        reportingMode: reportingMode,
+        costBasis: costBasis,
+        includedInOverallTotals: includedInOverallTotals
     )
 }
 
 private func makeSnapshot(
+    selection: UsageSelection = .thisMonth,
     requests: Int64 = 8_400,
     totalTokens: Int64 = 1_200_000_000,
     spend: String = "128.40",
     completeThrough: String = "2026-12-30",
     refreshedAt: Date,
+    costBasis: String = "estimate",
+    reportingMode: String = "informational",
+    includedInOverallTotals: Bool = false,
     modelRows: [ModelUsageRow] = [],
     dailyRows: [DailyUsageRow] = []
 ) throws -> UsageSnapshot {
@@ -71,12 +78,15 @@ private func makeSnapshot(
     )
     let source = makeSource(
         completeThrough: completeThrough,
-        refreshedAt: refreshedAt
+        refreshedAt: refreshedAt,
+        costBasis: costBasis,
+        reportingMode: reportingMode,
+        includedInOverallTotals: includedInOverallTotals
     )
     let report = PersonalUsageResponse(metrics: metrics, source: source)
     return UsageSnapshot(
         identity: AIRIdentity(username: "synthetic-user", appliedRole: "ic"),
-        window: try UsageSelection.thisMonth.window(now: refreshedAt),
+        window: try selection.window(now: refreshedAt),
         report: report,
         metrics: metrics,
         modelRows: modelRows,
@@ -169,18 +179,36 @@ private func makeBudget(
 }
 
 private func makePopoverModel(
+    selection: UsageSelection = .thisMonth,
     controllerState: UsageControllerState = .ready,
     monthlyBudget: String = "0",
-    lastError: String? = nil
+    lastError: String? = nil,
+    costBasis: String = "estimate",
+    reportingMode: String = "informational",
+    includedInOverallTotals: Bool = false,
+    mtdRequests: Int64 = 8_400,
+    mtdTotalTokens: Int64 = 1_200_000_000,
+    mtdSpend: String = "128.40"
 ) throws -> PopoverSummaryModel {
     let refreshedAt = utcDate(2026, 12, 31, hour: 10, minute: 8)
     let snapshot = try makeSnapshot(
+        selection: selection,
         refreshedAt: refreshedAt,
+        costBasis: costBasis,
+        reportingMode: reportingMode,
+        includedInOverallTotals: includedInOverallTotals,
         modelRows: makeModelRows(),
         dailyRows: makeDailyRows()
     )
     let mtdSnapshot = try makeSnapshot(
+        selection: .thisMonth,
+        requests: mtdRequests,
+        totalTokens: mtdTotalTokens,
+        spend: mtdSpend,
         refreshedAt: refreshedAt,
+        costBasis: costBasis,
+        reportingMode: reportingMode,
+        includedInOverallTotals: includedInOverallTotals,
         modelRows: [],
         dailyRows: []
     )
@@ -193,7 +221,7 @@ private func makePopoverModel(
     return PopoverSummaryModel(
         snapshot: snapshot,
         overview: overview,
-        selection: .thisMonth,
+        selection: selection,
         controllerState: controllerState,
         lastError: lastError,
         refreshedAt: refreshedAt,
@@ -202,6 +230,35 @@ private func makePopoverModel(
 }
 
 struct UsagePopoverTests {
+    @Test func testSelectedAndMTDLabelsStayDistinct() throws {
+        let model = try makePopoverModel(selection: .today)
+
+        #expect(
+            model.selectedStatusLabel
+                == "Selected: Today — 2026-12-31 UTC · data through 2026-12-30"
+        )
+        #expect(model.mtdStatusLabel == "MTD · data through 2026-12-30")
+        #expect(model.kpiCards.first?.sublabel == "MTD · not billed")
+    }
+
+    @Test func unexpectedCostBasisSuppressesMoneyButKeepsCounts() throws {
+        let model = try makePopoverModel(
+            selection: .today,
+            costBasis: "charge",
+            reportingMode: "billed",
+            includedInOverallTotals: true,
+            mtdRequests: 1,
+            mtdTotalTokens: 4,
+            mtdSpend: "8.90"
+        )
+
+        #expect(model.kpiCards.map(\.value) == ["Unavailable", "1 req", "4 tok"])
+        #expect(model.donutSlices(for: .cost).isEmpty)
+        #expect(model.donutTotalText(for: .cost) == "Unavailable")
+        #expect(model.allPlatformTotalText == "Unavailable")
+        #expect(model.dailyTrend(for: .dollars).rows.map(\.metrics.estimatedSpendUSD) == [])
+    }
+
     @Test func testPopoverShowsHeadingWithPeriodAndDataThrough() throws {
         let model = try makePopoverModel()
 
@@ -226,7 +283,7 @@ struct UsagePopoverTests {
             "1.2B tok",
         ])
         #expect(model.kpiCards.map(\.sublabel) == [
-            "EnMaaS · not billed",
+            "MTD · not billed",
             "in this period",
             "input + output",
         ])

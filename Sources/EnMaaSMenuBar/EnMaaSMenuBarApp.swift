@@ -7,8 +7,14 @@ struct EnMaaSMenuBarApp: App {
     @StateObject private var controller: UsageController
     @StateObject private var menuMetricModel: MenuMetricModel
     @StateObject private var thresholdNotifier: ThresholdNotifier
+    @StateObject private var settingsNavigation = SettingsNavigation()
+    private let runMode: AppRunMode
     private let isSynthetic: Bool
+    private let setupLaunchPolicy: OnboardingLaunchPolicy
+    private let usesProductionConnection: Bool
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+    @NSApplicationDelegateAdaptor(WidgetURLRouter.self) private var widgetURLRouter
 
     init() {
         let arguments = ProcessInfo.processInfo.arguments
@@ -18,56 +24,51 @@ struct EnMaaSMenuBarApp: App {
         _menuMetricModel = StateObject(
             wrappedValue: MenuMetricModel(preferences: preferences)
         )
-        _thresholdNotifier = StateObject(
-            wrappedValue: ThresholdNotifier(preferences: preferences)
-        )
-
         let devKeyURL: URL?
         do {
             devKeyURL = try DevKeyArgument.parse(arguments)
         } catch {
-            fatalError("usage: EnMaaSMenuBar --dev-key <path>")
+            FileHandle.standardError.write(Data("usage: EnMaaSMenuBar --dev-key <path>\n".utf8))
+            exit(2)
         }
 
+        usesProductionConnection = !synthetic && devKeyURL == nil
+        setupLaunchPolicy = OnboardingLaunchPolicy(
+            preferences: preferences, allowsAutomaticSetup: usesProductionConnection
+        )
+
+        runMode = synthetic ? .preview : (devKeyURL == nil ? .production : .development)
+        let usageController: UsageController
         if synthetic {
-            _controller = StateObject(
-                wrappedValue: UsageController(
-                    credentialStore: SyntheticCredentialStore(),
-                    reportingClient: SyntheticAIRClient(),
-                    selection: preferences.usageSelection,
-                    preferences: preferences,
-                    widgetSnapshotStore: .default
-                ).startInMenuBar()
-            )
-        } else if let devKeyURL {
-            _controller = StateObject(
-                wrappedValue: UsageController(
-                    credentialStore: FileCredentialStore(fileURL: devKeyURL),
-                    reportingClient: Self.makeAIRClient(),
-                    selection: preferences.usageSelection,
-                    preferences: preferences,
-                    widgetSnapshotStore: .default
-                ).startInMenuBar()
+            usageController = UsageController(
+                credentialStore: SyntheticCredentialStore(),
+                reportingClient: SyntheticAIRClient(),
+                selection: preferences.usageSelection,
+                preferences: preferences,
+                widgetSnapshotStore: Self.widgetStore(isSynthetic: synthetic, devKeyURL: devKeyURL)
             )
         } else {
-            _controller = StateObject(
-                wrappedValue: UsageController(
-                    credentialStore: KeychainCredentialStore(),
-                    reportingClient: Self.makeAIRClient(),
-                    selection: preferences.usageSelection,
-                    preferences: preferences,
-                    widgetSnapshotStore: .default
-                ).startInMenuBar()
+            let store: any OriginCredentialStoring
+            if let devKeyURL {
+                store = FileCredentialStore(fileURL: devKeyURL)
+            } else {
+                store = KeychainCredentialStore()
+            }
+            usageController = UsageController(
+                connection: AIRConnection(store: store),
+                preferences: preferences,
+                widgetSnapshotStore: Self.widgetStore(isSynthetic: synthetic, devKeyURL: devKeyURL)
             )
         }
+        let notifier = ThresholdNotifier(preferences: preferences)
+        notifier.observe(usageController)
+        _thresholdNotifier = StateObject(wrappedValue: notifier)
+        _controller = StateObject(wrappedValue: usageController.startInMenuBar())
     }
 
-    private static func makeAIRClient() -> AIRClient {
-        let originConfiguration = try? AIROriginResolver.resolve()
-        return AIRClient(
-            transport: URLSessionTransport(),
-            originConfiguration: originConfiguration ?? .placeholder
-        )
+    static func widgetStore(isSynthetic: Bool, devKeyURL: URL?) -> WidgetSnapshotStore? {
+        guard !isSynthetic, devKeyURL == nil else { return nil }
+        return .default
     }
 
     var body: some Scene {
@@ -77,13 +78,30 @@ struct EnMaaSMenuBarApp: App {
                 isSynthetic: isSynthetic
             )
         } label: {
-            menuBarLabelView
+            menuBarLabelView.onReceive(controller.$launchAssessment) { assessment in
+                if let assessment, setupLaunchPolicy.shouldOpen(for: assessment) {
+                    OnboardingWindow.open(using: openWindow)
+                }
+            }
+            .onAppear {
+                widgetURLRouter.attach { _ in
+                    Task { @MainActor in
+                        NSApp.activate()
+                        if await controller.widgetShouldOpenDashboard() {
+                            openWindow(id: DashboardWindowID.id)
+                        } else {
+                            OnboardingWindow.open(using: openWindow)
+                        }
+                    }
+                }
+            }
         }
         .menuBarExtraStyle(.window)
 
         Window("EnMaaS Usage", id: DashboardWindowID.id) {
             DashboardWindow(controller: controller, isSynthetic: isSynthetic)
         }
+        .handlesExternalEvents(matching: [])
         .commands {
             CommandMenu("Dashboard") {
                 Button("Open Window") {
@@ -94,13 +112,29 @@ struct EnMaaSMenuBarApp: App {
                 }
                 .keyboardShortcut("o", modifiers: .command)
             }
+            CommandGroup(after: .appSettings) {
+                Button("Connection Settings…") {
+                    settingsNavigation.openConnection(using: openSettings)
+                }
+            }
         }
+
+        Window(OnboardingWindow.title, id: OnboardingWindow.id) {
+            OnboardingView(
+                controller: controller, launchPolicy: setupLaunchPolicy,
+                usesKeychain: usesProductionConnection, settingsNavigation: settingsNavigation
+            )
+        }
+        .windowResizability(.contentSize)
+        .handlesExternalEvents(matching: [])
 
         Settings {
             SettingsView(
                 controller: controller,
                 menuMetricModel: menuMetricModel,
-                thresholdNotifier: thresholdNotifier
+                thresholdNotifier: thresholdNotifier,
+                navigation: settingsNavigation,
+                runMode: runMode
             )
         }
     }
@@ -121,12 +155,10 @@ struct EnMaaSMenuBarApp: App {
                     .renderingMode(.template)
             }
         }
-        .task(id: controller.overview) {
-            await thresholdNotifier.evaluateAndNotify(budget: controller.overview?.budget)
-        }
     }
 }
 
+@MainActor
 final class MenuMetricModel: ObservableObject {
     @Published var menuMetric: MenuMetric {
         didSet {

@@ -11,7 +11,9 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>EnMaaS Widget</string>
+	<string>EnMaasBar</string>
+	<key>CFBundleDisplayName</key>
+	<string>EnMaasBar</string>
 	<key>CFBundlePackageType</key>
 	<string>XPC!</string>
 	<key>CFBundleSupportedPlatforms</key>

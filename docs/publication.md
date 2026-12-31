@@ -1,8 +1,15 @@
-# Publication audit and options
+# EnMaasBar publication audit and options
 
 This repository is locally publish-ready, but it has **no configured remote**.
-Hosted CI and a real `brew install` from a tap require a publication decision
-and are intentionally not attempted in this task.
+Hosted CI, remote state, and live-tap state require a publication decision and
+are intentionally not audited from this task.
+
+As of 2026-12-31, the public/private repository and sanitized-history choice
+has not been authorized. The current worktree has no configured remote, so its
+remote and live-tap state are not verified here. User documentation presents
+only the approved verified path, `brew tap Lucifergene/tap` followed by
+`brew install --cask enmaas-menubar`; other distribution claims remain pending
+until independently verified.
 
 ## Audit scope
 

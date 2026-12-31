@@ -1,17 +1,16 @@
+# The repository has not been published yet. Replace OWNER/REPO when the
 # GitHub repository is created; the bump script does this automatically.
-GITHUB_REPO = "Lucifergene/EnMaasBar".freeze
+github_repo = "Lucifergene/EnMaasBar"
 
 cask "enmaas-menubar" do
   version "0.0.0"
   # scripts/tap-bump.sh replaces this placeholder digest at release time.
   sha256 "0000000000000000000000000000000000000000000000000000000000000000"
 
-  url "https://github.com/#{GITHUB_REPO}/releases/download/v#{version}/EnMaaSMenuBar-v#{version}-macos-universal.zip"
-  name "EnMaaS Menu Bar"
-  desc "Personal AI usage monitor"
-  homepage "https://github.com/#{GITHUB_REPO}"
-
-  license "Apache-2.0"
+  url "https://github.com/#{github_repo}/releases/download/v#{version}/EnMaaSMenuBar-v#{version}-macos-universal.zip"
+  name "EnMaasBar"
+  desc "Personal EnMaaS usage and budget monitor"
+  homepage "https://github.com/#{github_repo}"
 
   depends_on macos: :sonoma
 

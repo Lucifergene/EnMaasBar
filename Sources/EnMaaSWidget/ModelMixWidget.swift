@@ -7,8 +7,8 @@ struct ModelMixWidget: Widget {
         StaticConfiguration(kind: WidgetKind.modelMix.rawValue, provider: SnapshotProvider()) { entry in
             ModelMixWidgetView(entry: entry)
         }
-        .configurationDisplayName("Model Mix")
-        .description("Share of estimated spend by model.")
+        .configurationDisplayName("EnMaasBar · Model Mix")
+        .description("Your personal EnMaaS estimated spend by model.")
         .supportedFamilies([.systemMedium])
     }
 }
@@ -17,7 +17,7 @@ struct ModelMixWidgetView: View {
     let entry: SnapshotEntry
 
     var body: some View {
-        let model = WidgetDisplayModel(snapshot: entry.snapshot, kind: .modelMix)
+        let model = WidgetDisplayModel(snapshot: entry.snapshot, kind: .modelMix, displayDate: entry.date)
 
         UsageWidgetCard(model: model, title: "Estimated spend by model") {
             VStack(alignment: .leading, spacing: 7) {

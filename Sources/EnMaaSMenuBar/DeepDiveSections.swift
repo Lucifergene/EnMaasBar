@@ -52,7 +52,7 @@ enum DeepDiveModelSortKey {
 struct DeepDiveDailyPoint: Equatable, Identifiable {
     let id: String
     let date: Date
-    let value: Decimal
+    let value: Decimal?
     let formattedValue: String
     let isPartial: Bool
     let isMissing: Bool
@@ -70,8 +70,8 @@ struct DeepDiveModelRow: Equatable, Identifiable {
     let provider: String
     let requests: Int64
     let tokens: Int64
-    let spend: Decimal
-    let share: Decimal
+    let spend: Decimal?
+    let share: Decimal?
     let requestsText: String
     let tokensText: String
     let spendText: String
@@ -85,7 +85,7 @@ struct DeepDiveProviderRow: Equatable, Identifiable {
     let provider: String
     let requests: Int64
     let tokens: Int64
-    let spend: Decimal
+    let spend: Decimal?
     let requestsText: String
     let tokensText: String
     let spendText: String
@@ -107,6 +107,10 @@ struct DeepDiveModel {
     let selection: UsageSelection
     let catalog: [ModelCatalogEntry]
     let now: Date
+
+    var costAvailable: Bool {
+        snapshot?.report.canDisplayEstimatedUSD ?? false
+    }
 
     private var window: UsageWindow? {
         try? selection.window(now: now)
@@ -187,8 +191,12 @@ struct DeepDiveModel {
 
     var providerRows: [DeepDiveProviderRow] {
         guard areBreakdownsAvailable else { return [] }
-        return (snapshot?.providerRows ?? []).map(Self.providerRow).sorted {
-            $0.spend > $1.spend
+        let rows = (snapshot?.providerRows ?? []).map { Self.providerRow($0, costAvailable: costAvailable) }
+        return rows.sorted { left, right in
+            if costAvailable {
+                return (left.spend ?? .zero) > (right.spend ?? .zero)
+            }
+            return left.requests > right.requests
         }
     }
 
@@ -218,11 +226,12 @@ struct DeepDiveModel {
             }
 
             let value = metric.value(for: row.metrics)
+            let displayable = metric != .dollars || costAvailable
             return DeepDiveDailyPoint(
                 id: day,
                 date: date,
-                value: value,
-                formattedValue: metric.format(value),
+                value: displayable ? value : nil,
+                formattedValue: displayable ? metric.format(value) : "Unavailable",
                 isPartial: row.partial,
                 isMissing: false
             )
@@ -232,12 +241,18 @@ struct DeepDiveModel {
     func modelRows(sortedBy key: DeepDiveModelSortKey, ascending: Bool) -> [DeepDiveModelRow] {
         guard areBreakdownsAvailable else { return [] }
         let sourceRows = snapshot?.modelRows ?? []
-        let totalSpend = Self.totalSpend(in: sourceRows)
+        let totalSpend = costAvailable ? Self.totalSpend(in: sourceRows) : nil
         let rows = sourceRows.map { Self.modelRow($0, totalSpend: totalSpend) }
+        let effectiveKey: DeepDiveModelSortKey
+        if !costAvailable, key == .spend || key == .share {
+            effectiveKey = .requests
+        } else {
+            effectiveKey = key
+        }
 
         return rows.sorted { left, right in
             let ordered: Bool
-            switch key {
+            switch effectiveKey {
             case .model:
                 ordered = left.model.localizedStandardCompare(right.model) == .orderedAscending
             case .requests:
@@ -245,9 +260,9 @@ struct DeepDiveModel {
             case .tokens:
                 ordered = left.tokens < right.tokens
             case .spend:
-                ordered = left.spend < right.spend
+                ordered = (left.spend ?? .zero) < (right.spend ?? .zero)
             case .share:
-                ordered = left.share < right.share
+                ordered = (left.share ?? .zero) < (right.share ?? .zero)
             }
             return ascending ? ordered : !ordered
         }
@@ -271,11 +286,13 @@ struct DeepDiveModel {
         totalSpend: Decimal?
     ) -> DeepDiveModelRow {
         let metrics = row.metrics
-        let share: Decimal
+        let spend: Decimal? = totalSpend == nil ? nil : metrics.estimatedSpendUSD
+        let share: Decimal?
         let shareText: String
         if let totalSpend, totalSpend > 0 {
-            share = metrics.estimatedSpendUSD / totalSpend
-            shareText = percentText(share)
+            let shareValue = metrics.estimatedSpendUSD / totalSpend
+            share = shareValue
+            shareText = percentText(shareValue)
         } else if totalSpend == nil {
             share = .zero
             shareText = "Unavailable"
@@ -288,11 +305,11 @@ struct DeepDiveModel {
             provider: row.provider,
             requests: metrics.requests,
             tokens: metrics.totalTokens,
-            spend: metrics.estimatedSpendUSD,
+            spend: spend,
             share: share,
             requestsText: String(metrics.requests),
             tokensText: String(metrics.totalTokens),
-            spendText: formatCompactUSD(metrics.estimatedSpendUSD),
+            spendText: spend.map(formatCompactUSD) ?? "Unavailable",
             shareText: shareText,
             categories: [
                 DeepDiveTokenCategory(label: "Requests", valueText: String(metrics.requests)),
@@ -324,15 +341,19 @@ struct DeepDiveModel {
         return String(format: "%.1f%%", percent)
     }
 
-    private static func providerRow(_ row: ProviderUsageRow) -> DeepDiveProviderRow {
-        DeepDiveProviderRow(
+    private static func providerRow(
+        _ row: ProviderUsageRow,
+        costAvailable: Bool
+    ) -> DeepDiveProviderRow {
+        let spend: Decimal? = costAvailable ? row.metrics.estimatedSpendUSD : nil
+        return DeepDiveProviderRow(
             provider: row.provider,
             requests: row.metrics.requests,
             tokens: row.metrics.totalTokens,
-            spend: row.metrics.estimatedSpendUSD,
+            spend: spend,
             requestsText: String(row.metrics.requests),
             tokensText: String(row.metrics.totalTokens),
-            spendText: formatCompactUSD(row.metrics.estimatedSpendUSD)
+            spendText: spend.map(formatCompactUSD) ?? "Unavailable"
         )
     }
 
@@ -627,15 +648,15 @@ private struct DailyChartView: View {
 
     var body: some View {
         Chart {
-            ForEach(points.filter { !$0.isMissing && $0.value > 0 }) { point in
+            ForEach(points.filter { !$0.isMissing && $0.value.map { $0 > 0 } == true }) { point in
                 BarMark(
                     x: .value("Day", point.date),
-                    y: .value(metric.title, NSDecimalNumber(decimal: point.value).doubleValue)
+                    y: .value(metric.title, NSDecimalNumber(decimal: point.value ?? .zero).doubleValue)
                 )
                 .foregroundStyle(point.isPartial ? partialColor : completeColor)
             }
 
-            ForEach(points.filter { !$0.isMissing && $0.value == 0 }) { point in
+            ForEach(points.filter { !$0.isMissing && $0.value.map { $0 == 0 } == true }) { point in
                 PointMark(
                     x: .value("Day", point.date),
                     y: .value(metric.title, 0)

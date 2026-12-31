@@ -65,6 +65,9 @@ private func formattedMetric(
 ) -> String {
     switch metric {
     case .estimatedSpend, .thisMonthSpend, .enmaasMTDSpend:
+        guard overview.enmaasMTD.report.canDisplayEstimatedUSD else {
+            return "Unavailable"
+        }
         return formatCompactUSD(overview.enmaasMTD.metrics.estimatedSpendUSD)
     case .allPlatformMTDSpend:
         guard let combinedSpend = overview.combinedSpendUSD else {

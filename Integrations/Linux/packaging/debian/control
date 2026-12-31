@@ -5,7 +5,7 @@ Priority: optional
 Architecture: any
 Depends: libqt6core6t64, libqt6gui6t64, libqt6widgets6t64, libqt6dbus6t64, qt6-qpa-plugins, qt6-wayland, libcurl4t64
 Maintainer: EnMaaS Maintainers <maintainers@localhost>
-Description: Qt tray companion for EnMaaS usage
- EnMaaS Companion is a Qt 6 tray application that shows month-to-date
- AI usage from the EnMaaS CLI. It includes a summary window, per-platform
- status rows, and a private CLI integration.
+Description: Linux Qt companion for personal EnMaaS usage
+ EnMaaS Companion is the Linux Qt counterpart to EnMaasBar. It shows
+ month-to-date personal AI usage through the enmaas CLI, with a summary
+ window, per-platform status rows, and a private CLI integration.
