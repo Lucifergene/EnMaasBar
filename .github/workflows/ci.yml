@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS 15 (arm64)
+            os: macos-15
+            packaging: true
+          - name: macOS 15 (Intel)
+            os: macos-15-intel
+            packaging: true
+          - name: Ubuntu 24.04 (x64)
+            os: ubuntu-24.04
+            container: swift:6.2.4-noble@sha256:0c3cb5ee1d26d362bed002529027e9eda5389bd67319a2bb0734ede78be6e122
+          - name: Ubuntu 24.04 (arm64)
+            os: ubuntu-24.04-arm
+            container: swift:6.2.4-noble@sha256:0c3cb5ee1d26d362bed002529027e9eda5389bd67319a2bb0734ede78be6e122
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode 16.4
+        if: ${{ matrix.packaging }}
+        run: echo 'DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer' >> "$GITHUB_ENV"
+
+      - name: Run tests
+        run: swift test
+
+      - name: Package macOS app
+        if: ${{ matrix.packaging }}
+        run: bash scripts/build-app.sh

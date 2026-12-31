@@ -1,0 +1,9 @@
+<!DOCTYPE RCC>
+<RCC version="1.0">
+    <qresource prefix="/icons">
+        <file>icons/enmaas-companion.png</file>
+        <file>icons/enmaas-companion-ok.png</file>
+        <file>icons/enmaas-companion-stale.png</file>
+        <file>icons/enmaas-companion-error.png</file>
+    </qresource>
+</RCC>

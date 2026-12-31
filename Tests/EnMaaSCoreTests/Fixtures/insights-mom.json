@@ -1,0 +1,15 @@
+{
+  "data": {
+    "days_elapsed": 30,
+    "days_in_month": 31,
+    "delta_pct": 20,
+    "delta_usd": "20.00",
+    "last_month": "2026-11",
+    "last_spend": "100.00",
+    "projected_full": "124.00",
+    "this_month": "2026-12",
+    "this_spend": "120.00"
+  },
+  "included_platforms": ["cursor", "openai", "anthropic"],
+  "meta": { "user": "synthetic-meta-user", "role": "ic", "generated_at": "2026-12-31T01:02:03.789+05:30" }
+}

@@ -1,0 +1,38 @@
+{
+  "data": {
+    "last_successful_sync": "2026-12-31T01:02:03.456+05:30",
+    "models": [
+      {
+        "id": "synthetic-model-a",
+        "owned_by": "synthetic-owner-a",
+        "provider_refs": [
+          {
+            "apiFormat": "openai",
+            "providerName": "synthetic-provider-a",
+            "targetModel": "synthetic-target-a",
+            "weight": 1
+          }
+        ]
+      },
+      {
+        "id": "synthetic-model-b",
+        "owned_by": "synthetic-owner-b",
+        "provider_refs": [
+          {
+            "apiFormat": "openai",
+            "providerName": "synthetic-provider-b",
+            "targetModel": "synthetic-target-b",
+            "weight": 1
+          },
+          {
+            "apiFormat": "anthropic",
+            "providerName": "synthetic-provider-c",
+            "targetModel": "synthetic-target-c",
+            "weight": 2
+          }
+        ]
+      }
+    ]
+  },
+  "meta": { "user": "synthetic-meta-user", "role": "ic", "generated_at": "2026-12-31T01:02:03.789+05:30" }
+}

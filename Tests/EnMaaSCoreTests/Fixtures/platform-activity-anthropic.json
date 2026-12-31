@@ -1,0 +1,29 @@
+{
+  "data": {
+    "covered_days": 2,
+    "requested_days": 31,
+    "status": "partial",
+    "last_successful_sync": "2026-12-31T01:02:03.456+05:30",
+    "users": [
+      {
+        "user": "synthetic-user-a",
+        "requests": 2,
+        "input_tokens": 10,
+        "output_tokens": 20,
+        "spend_usd": "1.25"
+      },
+      {
+        "user": "synthetic-user-b",
+        "requests": 1,
+        "input_tokens": 15,
+        "output_tokens": 25,
+        "spend_usd": "2.50"
+      }
+    ]
+  },
+  "meta": {
+    "user": "synthetic-meta-user",
+    "role": "ic",
+    "generated_at": "2026-12-31T01:02:03.789+05:30"
+  }
+}

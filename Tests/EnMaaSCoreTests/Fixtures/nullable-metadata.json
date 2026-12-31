@@ -1,0 +1,21 @@
+{
+  "data": {
+    "requests": 1,
+    "input_tokens": 2,
+    "output_tokens": 3,
+    "total_tokens": 4,
+    "cache_read_tokens": 5,
+    "cache_write_tokens": 6,
+    "reasoning_tokens": 7,
+    "estimated_spend_usd": "8.901",
+    "reporting_mode": "informational",
+    "cost_basis": "estimate",
+    "included_in_overall_totals": false,
+    "coverage_start": null,
+    "complete_through": "2026-12-30",
+    "partial_day_as_of": null,
+    "last_successful_sync": "2026-12-31T01:02:03.456+00:00",
+    "status": "ready"
+  },
+  "meta": {}
+}

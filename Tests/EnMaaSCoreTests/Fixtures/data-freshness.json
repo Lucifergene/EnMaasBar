@@ -1,0 +1,22 @@
+{
+  "data": {
+    "checked_at": "2026-12-31T01:02:03.456+05:30",
+    "sources": [
+      {
+        "id": "synthetic-cursor-source",
+        "last_success_at": "2026-12-31T00:02:03.456+05:30",
+        "name": "Cursor",
+        "schedule": "daily",
+        "status": "ready"
+      },
+      {
+        "id": "synthetic-anthropic-source",
+        "last_success_at": null,
+        "name": "Anthropic",
+        "schedule": "daily",
+        "status": "partial"
+      }
+    ]
+  },
+  "meta": { "user": "synthetic-meta-user", "role": "ic", "generated_at": "2026-12-31T01:02:03.789+05:30" }
+}

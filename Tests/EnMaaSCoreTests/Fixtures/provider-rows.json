@@ -1,0 +1,26 @@
+[
+  {
+    "provider": "synthetic-provider",
+    "requests": 34,
+    "input_tokens": 340,
+    "output_tokens": 350,
+    "total_tokens": 690,
+    "cache_read_tokens": 360,
+    "cache_write_tokens": 370,
+    "reasoning_tokens": 380,
+    "estimated_spend_usd": "3.45",
+    "active_users": 4
+  },
+  {
+    "provider": "synthetic-provider-2",
+    "requests": 35,
+    "input_tokens": 341,
+    "output_tokens": 351,
+    "total_tokens": 692,
+    "cache_read_tokens": 361,
+    "cache_write_tokens": 371,
+    "reasoning_tokens": 381,
+    "estimated_spend_usd": "4.45",
+    "active_users": 5
+  }
+]

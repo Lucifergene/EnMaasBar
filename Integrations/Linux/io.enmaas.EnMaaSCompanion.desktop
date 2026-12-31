@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=EnMaaS Companion
+GenericName=AI Usage Monitor
+Comment=Show EnMaaS month-to-date AI usage and platform status
+Exec=enmaas-companion
+Icon=enmaas-companion
+Terminal=false
+Categories=Utility;
+StartupNotify=true

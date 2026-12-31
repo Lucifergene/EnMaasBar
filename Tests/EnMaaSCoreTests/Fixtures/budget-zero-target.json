@@ -1,0 +1,30 @@
+{
+  "data": {
+    "daily_budget": 0,
+    "days_elapsed": 30,
+    "days_left": 1,
+    "days_total": 31,
+    "departments": [
+      {
+        "daily_target": 0,
+        "department": "synthetic-department",
+        "mtd_pct": 0,
+        "mtd_spend": "120.00",
+        "mtd_target": 0,
+        "owner": "synthetic-owner",
+        "today_pct": 0,
+        "today_spend": "4.00"
+      }
+    ],
+    "included_platforms": ["cursor", "openai", "anthropic"],
+    "month": "2026-12",
+    "month_pct": 0,
+    "monthly_budget": 0,
+    "mtd_pct": 0,
+    "mtd_spend": "120.00",
+    "mtd_target": 0,
+    "today_pct": 0,
+    "today_spend": "4.00"
+  },
+  "meta": { "user": "synthetic-meta-user", "role": "ic", "generated_at": "2026-12-31T01:02:03.789+05:30" }
+}

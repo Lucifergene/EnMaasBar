@@ -1,0 +1,26 @@
+[
+  {
+    "day": "2026-12-30",
+    "partial": true,
+    "requests": 9,
+    "input_tokens": 10,
+    "output_tokens": 20,
+    "total_tokens": 99,
+    "cache_read_tokens": 30,
+    "cache_write_tokens": 40,
+    "reasoning_tokens": 50,
+    "estimated_spend_usd": "0.99"
+  },
+  {
+    "day": "2026-12-29",
+    "partial": false,
+    "requests": 8,
+    "input_tokens": 9,
+    "output_tokens": 19,
+    "total_tokens": 98,
+    "cache_read_tokens": 29,
+    "cache_write_tokens": 39,
+    "reasoning_tokens": 49,
+    "estimated_spend_usd": "0.98"
+  }
+]

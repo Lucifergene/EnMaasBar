@@ -1,0 +1,16 @@
+{
+  "data": {
+    "input_tokens": 1,
+    "output_tokens": 2,
+    "total_tokens": 3,
+    "cache_read_tokens": 4,
+    "cache_write_tokens": 5,
+    "reasoning_tokens": 6,
+    "estimated_spend_usd": "1",
+    "reporting_mode": "informational",
+    "cost_basis": "estimate",
+    "included_in_overall_totals": false,
+    "status": "ready"
+  },
+  "meta": {}
+}

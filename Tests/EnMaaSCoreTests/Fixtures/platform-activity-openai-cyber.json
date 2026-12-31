@@ -1,0 +1,19 @@
+{
+  "data": {
+    "platform": "openai-cyber",
+    "start_date": "2026-12-01T00:00:00Z",
+    "end_date": "2026-12-31T00:00:00Z",
+    "coverage": "partial",
+    "complete_through": null,
+    "last_successful_sync_at": "2026-12-31T01:02:03.456+05:30",
+    "charge_source": "synthetic-charge-source",
+    "usage_charge_definition": "synthetic-definition",
+    "usage_charge_native_usd_definition": "synthetic-native-definition",
+    "usage_charge_estimated_usd_definition": "synthetic-estimated-definition"
+  },
+  "meta": {
+    "user": "synthetic-meta-user",
+    "role": "ic",
+    "generated_at": "2026-12-31T01:02:03.789+05:30"
+  }
+}

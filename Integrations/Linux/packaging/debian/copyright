@@ -1,0 +1,9 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: EnMaaS Companion
+Source: EnMaaS
+
+Files: *
+Copyright: 2026 EnMaaS Maintainers
+License: Apache-2.0
+ On Debian systems, the complete text of the Apache License 2.0 is available
+ at /usr/share/common-licenses/Apache-2.0.

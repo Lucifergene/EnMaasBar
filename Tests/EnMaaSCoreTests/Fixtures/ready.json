@@ -1,0 +1,23 @@
+{
+  "data": {
+    "requests": 9007199254740993,
+    "input_tokens": 8007199254740991,
+    "output_tokens": 7007199254740992,
+    "total_tokens": 6007199254740993,
+    "cache_read_tokens": 5007199254740994,
+    "cache_write_tokens": 4007199254740995,
+    "reasoning_tokens": 3007199254740996,
+    "estimated_spend_usd": "0.123456789012",
+    "reporting_mode": "informational",
+    "cost_basis": "estimate",
+    "included_in_overall_totals": false,
+    "coverage_start": "2026-01-01T00:00:00.123Z",
+    "complete_through": "2026-12-30",
+    "partial_day_as_of": "2026-12-30T12:34:56.789+05:30",
+    "last_successful_sync": "2026-12-31T00:00:00Z",
+    "status": "ready"
+  },
+  "meta": {
+    "synthetic": true
+  }
+}

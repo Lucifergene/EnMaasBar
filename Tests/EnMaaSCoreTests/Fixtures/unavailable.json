@@ -1,0 +1,21 @@
+{
+  "data": {
+    "requests": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "total_tokens": 0,
+    "cache_read_tokens": 0,
+    "cache_write_tokens": 0,
+    "reasoning_tokens": 0,
+    "estimated_spend_usd": "0",
+    "reporting_mode": "informational",
+    "cost_basis": "estimate",
+    "included_in_overall_totals": false,
+    "coverage_start": null,
+    "complete_through": null,
+    "partial_day_as_of": null,
+    "last_successful_sync": null,
+    "status": "unavailable"
+  },
+  "meta": {}
+}

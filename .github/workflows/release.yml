@@ -1,0 +1,146 @@
+name: Tag release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tag-release
+  queue: max
+
+env:
+  RELEASE_TAG: ${{ github.ref_name }}
+
+jobs:
+  validate:
+    if: ${{ github.ref_protected && !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: scripts/release-artifacts.sh validate-tag "$RELEASE_TAG"
+
+  macos-universal:
+    needs: validate
+    runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build, sign, and verify app and widget
+        run: scripts/release-artifacts.sh macos-app "$RELEASE_TAG" "$RUNNER_TEMP/release" "$RUNNER_TEMP/macos-assessment.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-macos
+          path: ${{ runner.temp }}/release/*.zip
+          if-no-files-found: error
+          overwrite: true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-assessment
+          path: ${{ runner.temp }}/macos-assessment.txt
+          if-no-files-found: error
+          overwrite: true
+
+  linux-debs:
+    needs: validate
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build and verify Debian package
+        env:
+          DEB_ARCH: ${{ matrix.arch }}
+        run: scripts/release-artifacts.sh linux-deb "$RELEASE_TAG" "$RUNNER_TEMP/release" "$DEB_ARCH"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-deb-${{ matrix.arch }}
+          path: ${{ runner.temp }}/release/*.deb
+          if-no-files-found: error
+          overwrite: true
+
+  cli-tarballs:
+    needs: [validate, linux-debs]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            artifact: macos
+          - os: ubuntu-24.04
+            artifact: amd64
+          - os: ubuntu-24.04-arm
+            artifact: arm64
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build macOS CLI tarballs
+        if: runner.os == 'macOS'
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+        run: scripts/release-artifacts.sh macos-cli "$RELEASE_TAG" "$RUNNER_TEMP/release"
+      - name: Download verified Debian build
+        if: runner.os == 'Linux'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-deb-${{ matrix.artifact }}
+          path: ${{ runner.temp }}/deb
+      - name: Package Linux CLI from the verified Debian build
+        if: runner.os == 'Linux'
+        env:
+          DEB_ARCH: ${{ matrix.artifact }}
+        run: scripts/release-artifacts.sh linux-cli "$RELEASE_TAG" "$RUNNER_TEMP/release" "$DEB_ARCH" "$RUNNER_TEMP/deb"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-cli-${{ matrix.artifact }}
+          path: ${{ runner.temp }}/release/*.tar.gz
+          if-no-files-found: error
+          overwrite: true
+
+  release:
+    needs: [macos-universal, linux-debs, cli-tarballs]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Download release assets
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release
+      - name: Download Gatekeeper assessment
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-assessment
+          path: ${{ runner.temp }}
+      - name: Assemble manifest and draft notes
+        run: |
+          scripts/release-artifacts.sh assemble "$RELEASE_TAG" "$RUNNER_TEMP/release" \
+            "$RUNNER_TEMP/macos-assessment.txt" "$RUNNER_TEMP/release-notes.md"
+      - name: Upload draft, verify remote assets, and publish stable releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: scripts/publish-release.sh "$RELEASE_TAG" "$RUNNER_TEMP/release" "$RUNNER_TEMP/release-notes.md"
