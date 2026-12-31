@@ -9,7 +9,7 @@ protocol NotificationScheduling {
 }
 
 @MainActor
-private struct UserNotificationScheduler: NotificationScheduling, @unchecked Sendable {
+private struct UserNotificationScheduler: NotificationScheduling {
     private let configuredCenter: UNUserNotificationCenter?
 
     init(center: UNUserNotificationCenter? = nil) {
